@@ -80,6 +80,22 @@ class _PickingsGroupedPageState extends State<PickingsGroupedPage> {
   bool hasGroupBy = false;
   Timer? _searchDebounce;
   bool catchError = false;
+
+  /// The list and count as of the last successful load; see
+  /// [PickingService.snapshot].
+  PickingListSnapshot? _lastLoaded;
+
+  /// When a refresh fails the previous results stay on screen; this puts
+  /// their count back with them, since the fetch cleared it beforehand.
+  void _restoreLastLoaded() {
+    final last = _lastLoaded;
+    if (last == null) return;
+    _service.restore(last);
+    _buildGroupedPickings(
+      _service.allPickingsByLocation.values.expand((e) => e).toList(),
+    );
+  }
+
   String? _errorText;
 
   final Map<String, String> filterTechnicalNames = {
@@ -182,6 +198,7 @@ class _PickingsGroupedPageState extends State<PickingsGroupedPage> {
           .toList();
 
       _buildGroupedPickings(allPickings);
+      _lastLoaded = _service.snapshot();
       if (mounted) {
         setState(() => isLoading = false);
       }
@@ -192,6 +209,7 @@ class _PickingsGroupedPageState extends State<PickingsGroupedPage> {
     } on TimeoutException catch (e) {
       if (mounted) {
         if (hadDataBefore) {
+          _restoreLastLoaded();
           CustomSnackbar.showError(
             context,
             'Refresh took too long. Showing previous results.',
@@ -206,6 +224,7 @@ class _PickingsGroupedPageState extends State<PickingsGroupedPage> {
     } catch (e) {
       if (mounted) {
         if (hadDataBefore) {
+          _restoreLastLoaded();
           CustomSnackbar.showError(
             context,
             'Could not refresh pickings. Showing previous results.',
@@ -228,9 +247,6 @@ class _PickingsGroupedPageState extends State<PickingsGroupedPage> {
   void _buildGroupedPickings(List<Map<String, dynamic>> allPickings) {
     _groupedPickings.clear();
 
-    // Expansion is keyed by group name, so it is only meaningful while the
-    // group-by field stays put: a different field yields a different set of
-    // names, and anything kept would describe groups that no longer exist.
     if (_selectedGroupBy != _expandedForGroupBy) {
       _groupExpanded.clear();
       _expandedForGroupBy = _selectedGroupBy;
@@ -241,11 +257,6 @@ class _PickingsGroupedPageState extends State<PickingsGroupedPage> {
     }
 
     for (final picking in allPickings) {
-      // An empty Odoo field arrives as `false`, not null, so a `??` fallback
-      // would head a group with the literal "false". cleanOdooValue also
-      // unwraps the `[id, name]` pair a many2one arrives as. The per-field
-      // wording matches _getGroupKey on the return management and attach
-      // documents lists, so the same empty field reads the same everywhere.
       final groupName = cleanOdooValue(
         picking[_selectedGroupBy],
         fallback: _selectedGroupBy == 'origin' ? 'No Source' : 'Unknown',
@@ -254,9 +265,6 @@ class _PickingsGroupedPageState extends State<PickingsGroupedPage> {
       if (!_groupedPickings.containsKey(groupName)) {
         _groupedPickings[groupName] = [];
       }
-      // Only a group not already on screen takes the expanded default. Every
-      // fetch rebuilds this map from empty, so assigning unconditionally threw
-      // away a Collapse All on the next refresh or search keystroke.
       _groupExpanded.putIfAbsent(groupName, () => true);
 
       _groupedPickings[groupName]!.add(picking);
@@ -377,10 +385,18 @@ class _PickingsGroupedPageState extends State<PickingsGroupedPage> {
         final newPickings = _service.allPickingsByLocation[loc] ?? [];
         _service.previousPickingsByLocation[loc] = newPickings;
       }
+      _lastLoaded = _service.snapshot();
       if (mounted) {
         setState(() {});
       }
     } catch (e) {
+      _restoreLastLoaded();
+      if (mounted) {
+        CustomSnackbar.showError(
+          context,
+          'Could not load that page. Showing previous results.',
+        );
+      }
     } finally {
       _isFetchingMore.clear();
       if (mounted) {
@@ -851,9 +867,6 @@ class _PickingsGroupedPageState extends State<PickingsGroupedPage> {
 
   Widget _buildFilterIndicator(bool isDark, int count, bool hasGroupBy) {
     if (count == 0) {
-      // The group-by pill stands in for this line when grouping is the only
-      // thing active, so "No filters applied" never contradicts a visibly
-      // grouped list.
       if (hasGroupBy) return const SizedBox.shrink();
       return Text(
         'No filters applied',
@@ -1067,8 +1080,7 @@ class _PickingsGroupedPageState extends State<PickingsGroupedPage> {
                             groupByLabel != null,
                           ),
                           if (groupByLabel != null) ...[
-                            if (activeFilterCount > 0)
-                              const SizedBox(width: 8),
+                            if (activeFilterCount > 0) const SizedBox(width: 8),
                             Flexible(
                               child: _buildGroupByPill(isDark, groupByLabel),
                             ),

@@ -272,9 +272,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
       _showEnterRootPopup();
     });
 
-    // Every tab stays alive in the dashboard's IndexedStack, so this page is
-    // built once per launch; the other tabs reload on a company switch the
-    // same way.
     _companySub = CompanyRefreshBus.stream.listen((_) async {
       await _pickingsFetch;
       if (mounted) _fetchPickings();
@@ -483,8 +480,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
     final n = _stops.length;
     if (_sourceLatLng == null || n < 2) return;
 
-    // Only the first [n] fields are on the route (see _resolveStopFields);
-    // anything after them is unresolved or blank and keeps its place.
     final intermediate = List<int>.generate(n - 1, (i) => i);
     final sortedIndices = <int>[];
     LatLng current = _sourceLatLng!;
@@ -559,9 +554,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
     }
 
     try {
-      // A picking's stop is added when the picker closes; tapping straight
-      // through to here must not read the list before that lands. A failed
-      // sync has already been reported in the sheet, so it isn't fatal here.
       try {
         await _stopsRebuild;
       } catch (_) {}
@@ -605,18 +597,12 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
         return;
       }
 
-      // Every stop is located from its current text, so an edited stop is
-      // routed to where it now says, not where it used to point.
       final generation = _stopsGeneration;
       final unresolvedStops = await _resolveStopFields();
-      // The route was closed while the stops were being located.
       if (!mounted || generation != _stopsGeneration) return;
       setState(() {});
 
       if (_stops.isEmpty) {
-        // Three different situations used to share one "could not resolve"
-        // message, which pointed at geocoding even when nothing was ever
-        // sent to it — no stop at all, or a picking with no address in Odoo.
         final anyStopTyped = _stopSearchControllers.any(
           (c) => c.text.trim().isNotEmpty,
         );
@@ -1154,16 +1140,11 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // Stop fields
-  //
-  // Three lists describe the stop fields and must always be the same length:
-  // [_stopSearchControllers] (the text), [_stopSuggestions] (the open
-  // autocomplete list) and [_stopPickingIds] (which pickings the stop came
-  // from). Every change goes through the helpers below so they never drift —
-  // drift is what let editing one stop move another.
-  // ---------------------------------------------------------------------------
-
+  /// Adds a stop field. Three lists describe the stop fields and must stay
+  /// the same length: [_stopSearchControllers], [_stopSuggestions] and
+  /// [_stopPickingIds]. Every change goes through this, [_removeStopFieldAt] and
+  /// [_moveStopField] so they never drift — drift let editing one stop move
+  /// another.
   void _addStopField({String text = '', Set<int>? pickingIds, int? at}) {
     final index = at ?? _stopSearchControllers.length;
     _stopSearchControllers.insert(index, TextEditingController(text: text));
@@ -1176,7 +1157,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
     _stopSuggestions.removeAt(index);
     _stopPickingIds.removeAt(index);
     _stopFieldErrors.remove(ctrl);
-    // The field may still be on screen for the rest of this frame.
     WidgetsBinding.instance.addPostFrameCallback((_) => ctrl.dispose());
   }
 
@@ -1290,8 +1270,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
     }
 
     if (added.isNotEmpty) {
-      // A blank field left over from "Add another stop" would otherwise sit
-      // between the stops; the new stops take its place.
       for (var i = _stopSearchControllers.length - 1; i >= 0; i--) {
         if (_stopPickingIds[i].isEmpty &&
             _stopSearchControllers[i].text.trim().isEmpty) {
@@ -1320,8 +1298,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
     _syncedPickingIds = Set.of(selected);
     if (_stopSearchControllers.isEmpty) _addStopField();
 
-    // Locate the selected pickings' addresses now, so a bad address is
-    // flagged in the sheet rather than only when routing.
     final toLocate = <String>{
       for (final p in pickings)
         if (selected.contains(p['id'])) _pickingDestination(p),
@@ -1392,7 +1368,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
       }
     }
 
-    // Order: resolved stops (as typed), then unresolved, then blanks.
     for (var target = 0; target < resolvedCtrls.length; target++) {
       final from = _stopSearchControllers.indexOf(resolvedCtrls[target]);
       if (from >= 0) _moveStopField(from, target);
@@ -1452,7 +1427,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
                 'Check your connection and try again.';
           } finally {
             if (mounted) setState(() {});
-            // The sheet may have closed while the lookup ran.
             _activeSheetSetState?.call(() => isFetchingStops = false);
           }
         }
@@ -1722,9 +1696,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
                                                                           ?.changeSelectedItems(
                                                                             updated,
                                                                           );
-                                                                      // Removing a chip never opens the
-                                                                      // picker, so its dismiss won't
-                                                                      // sync the stops for us.
                                                                       syncStopsWithPickings();
                                                                     },
                                                                     child: const Icon(
@@ -2505,8 +2476,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
                                                         proximity:
                                                             _currentLatLng,
                                                       );
-                                              // The field may have been
-                                              // removed, or typed on since.
                                               final i = _stopSearchControllers
                                                   .indexOf(ctrl);
                                               if (i < 0 || ctrl.text != value) {
@@ -2600,10 +2569,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
                                                       );
                                                       return;
                                                     }
-                                                    // A stop added during a
-                                                    // route joins before the
-                                                    // final destination, which
-                                                    // stays last.
                                                     final hasOtherStops =
                                                         _stopSearchControllers
                                                             .any(
@@ -2762,9 +2727,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
                                       elevation: 0,
                                     ),
                                     onPressed: () async {
-                                      // Edit opens this sheet without
-                                      // "fromAddStop", and a route can be
-                                      // made of typed stops alone.
                                       final hasTypedStop =
                                           _stopSearchControllers.any(
                                             (c) => c.text.trim().isNotEmpty,
@@ -2772,8 +2734,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
                                       if (!fromAddStop &&
                                           selectedPickings.isEmpty &&
                                           !hasTypedStop) {
-                                        // Say so where the driver is
-                                        // looking, without closing the sheet.
                                         setState(() => shouldValidate = true);
                                         sheetSetState(() {});
                                         return;
@@ -3149,8 +3109,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
                     right: 16,
                     child: SearchInputs(
                       sourceController: sourceSearchController,
-                      // Once routed, only the stops on the route; one that
-                      // couldn't be located stays in the sheet to be fixed.
                       stopControllers: _stops.isEmpty
                           ? _stopSearchControllers
                           : _stopSearchControllers.take(_stops.length).toList(),
@@ -3559,8 +3517,6 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
     final firstStopName = _stopSearchControllers.isNotEmpty
         ? _stopSearchControllers.first.text
         : null;
-    // Starting from the phone's own location lets Google Maps begin
-    // turn-by-turn navigation; a typed source opens as a route preview.
     final fromDevice =
         _isNavigationStarted || sourceController.text == 'Your Location';
     final origin = fromDevice ? null : _sourceLatLng;
@@ -3656,13 +3612,9 @@ class _RouteVisualizationPageState extends State<RouteVisualizationPage> {
       _distanceUpdateTimer?.cancel();
       _clearStopFields();
       sourceController.text = 'Your Location';
-      // The label now says "Your Location", so the point must match it.
       _sourceLatLng = _currentLatLng;
       selectedPickings.clear();
       selectedPickingNames.clear();
-      // Forget what the stops were built from too. Leaving this behind is
-      // what made re-selecting the same picking after closing a route add
-      // no stop at all ("No stops to route to yet") until an app restart.
       _syncedPickingIds = <int>{};
       _stopsRebuild = null;
       _stopsGeneration++;

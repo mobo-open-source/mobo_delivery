@@ -336,10 +336,6 @@ class OdooPickingFormService {
                   partner['street2'],
                   partner['city'],
                   partner['zip'],
-                  // Odoo sends `false`, not null, for a contact with no state
-                  // or country, and `false != null` held: indexing it threw,
-                  // the catch below swallowed it, and the whole block — the
-                  // address and the avatar with it — went missing.
                   cleanOdooValue(partner['state_id'], fallback: ''),
                   cleanOdooValue(partner['country_id'], fallback: ''),
                 ]

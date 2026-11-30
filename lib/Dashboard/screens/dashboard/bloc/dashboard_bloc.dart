@@ -16,6 +16,7 @@ import '../../../../StoreToOffline/return.dart';
 import '../../../../shared/utils/odoo_datetime_format.dart';
 import '../../../services/odoo_dashboard_service.dart';
 import '../../../services/storage_service.dart';
+import '../../../../core/company/services/connectivity_service.dart';
 import 'dashboard_event.dart';
 import 'dashboard_state.dart';
 import '../../../../shared/utils/odoo_version.dart';
@@ -85,6 +86,21 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
     on<ChangeTab>(_onChangeTab);
     on<LoadUserProfile>(_onLoadUserProfile);
     on<RefreshUserProfile>(_onRefreshUserProfile);
+    on<ServerReachabilityChanged>(
+      (event, emit) => emit(state.copyWith(isServerReachable: event.reachable)),
+    );
+
+    _serverSub = ConnectivityService.instance.onServerChanged.listen(
+      (reachable) => add(ServerReachabilityChanged(reachable)),
+    );
+  }
+
+  StreamSubscription<bool>? _serverSub;
+
+  @override
+  Future<void> close() {
+    _serverSub?.cancel();
+    return super.close();
   }
 
   /// Handles app/dashboard initialization

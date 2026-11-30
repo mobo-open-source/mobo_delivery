@@ -75,8 +75,6 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
   @override
   void initState() {
     super.initState();
-    // Screens left mounted underneath can still lose their session while
-    // this flow is open; see CompanySessionManager.onSessionLost.
     CompanySessionManager.beginAccountFlow();
     _manualDbController.addListener(() {
       setState(() {});

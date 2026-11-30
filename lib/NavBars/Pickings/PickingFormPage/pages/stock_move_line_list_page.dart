@@ -470,9 +470,6 @@ class _StockMoveLineListPageState extends State<StockMoveLineListPage> {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: child,
     );
-    // `intrinsicHeight` makes every cell as tall as the row's tallest, so with
-    // TableRowInkWell the whole row is the tap target with one ripple across
-    // it. Not `fill`: a row whose cells are all `fill` has zero height.
     return TableCell(
       verticalAlignment: TableCellVerticalAlignment.intrinsicHeight,
       child: onTap == null
@@ -497,7 +494,8 @@ String formatQuantity(double q) =>
 
 /// Edit or add one move line — uses the existing dialog UI from
 /// `_editProductLine` / `_addProductLine` in `picking_details_page.dart`.
-/// Pops `true` once Odoo has accepted a change.
+/// Pops `true` once Odoo has accepted a change. It cannot be closed while
+/// saving, or the list would miss a change Odoo kept.
 class _MoveLineDialog extends StatefulWidget {
   final OdooPickingFormService service;
   final DetailedOperations ops;
@@ -585,7 +583,6 @@ class _MoveLineDialogState extends State<_MoveLineDialog> {
   /// Loads the choices Odoo offers for [move]'s lines: "Pick From" stock, or
   /// lots when Odoo shows the Lot/Serial column instead.
   Future<void> _selectMove(DetailedMove move) async {
-    // Check cache first to avoid async loading twitch
     if (move.showQuant && widget.cachePickFrom?.containsKey(move.id) == true) {
       setState(() {
         _move = move;
@@ -668,7 +665,6 @@ class _MoveLineDialogState extends State<_MoveLineDialog> {
     });
     final move = _move;
     if (option == null || move == null) return;
-    // Odoo fills the quantity only on a line that has none yet.
     final current = double.tryParse(_qtyController.text.trim()) ?? 0;
     if (current <= 0) {
       _qtyController.text = formatQuantity(
@@ -796,8 +792,6 @@ class _MoveLineDialogState extends State<_MoveLineDialog> {
     final move = _move;
     final labelColor = isDark ? Colors.white60 : Colors.black87;
 
-    // Closing mid-save would drop the result: Odoo would keep the change but
-    // the list and the picking screen would never hear about it.
     return PopScope(
       canPop: !_saving,
       child: AlertDialog(
@@ -1056,8 +1050,6 @@ class _MoveLineDialogState extends State<_MoveLineDialog> {
         compareFn: compare,
         onChanged: onChanged,
         popupProps: PopupProps.menu(
-          // dropdown_search's menu defaults to FlexFit.tight, which stretches
-          // it to its 350 max even for three options. Loose fits the items.
           fit: FlexFit.loose,
           showSearchBox: items.length > 6,
           menuProps: MenuProps(

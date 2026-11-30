@@ -49,6 +49,42 @@ class PickingService {
   Map<String, int> warehouseOffsets = {};
   Map<String, bool> hasMorePickings = {};
 
+  /// A copy of the loaded list and its pagination. The page takes one after
+  /// every successful load and puts it back when a refresh fails: it keeps
+  /// showing the previous results then, so the count beside them has to be
+  /// the previous count too. Callers clear the pagination before fetching,
+  /// which is what left offline lists reading "0/0".
+  PickingListSnapshot snapshot() => PickingListSnapshot._(
+    pickings: {
+      for (final e in allPickingsByLocation.entries) e.key: List.of(e.value),
+    },
+    previous: {
+      for (final e in previousPickingsByLocation.entries)
+        e.key: List.of(e.value),
+    },
+    currentPage: Map.of(currentPage),
+    hasNextPage: Map.of(hasNextPage),
+    totals: Map.of(totalPickingsCount),
+    globalCount: globalPickingCount,
+    offsets: Map.of(warehouseOffsets),
+    hasMore: Map.of(hasMorePickings),
+  );
+
+  void restore(PickingListSnapshot s) {
+    allPickingsByLocation = {
+      for (final e in s.pickings.entries) e.key: List.of(e.value),
+    };
+    previousPickingsByLocation = {
+      for (final e in s.previous.entries) e.key: List.of(e.value),
+    };
+    currentPage = Map.of(s.currentPage);
+    hasNextPage = Map.of(s.hasNextPage);
+    totalPickingsCount = Map.of(s.totals);
+    globalPickingCount = s.globalCount;
+    warehouseOffsets = Map.of(s.offsets);
+    hasMorePickings = Map.of(s.hasMore);
+  }
+
   /// Returns human-readable page range string (e.g. "1-40") for a location
   String pageRangeForLocation(String location) {
     final page = currentPage[location] ?? 0;
@@ -494,4 +530,27 @@ class PickingService {
       await Hive.box<PickingForm>('stock_picking_box').clear();
     }
   }
+}
+
+/// See [PickingService.snapshot].
+class PickingListSnapshot {
+  final Map<String, List<Map<String, dynamic>>> pickings;
+  final Map<String, List<Map<String, dynamic>>> previous;
+  final Map<String, int> currentPage;
+  final Map<String, bool> hasNextPage;
+  final Map<String, int> totals;
+  final int globalCount;
+  final Map<String, int> offsets;
+  final Map<String, bool> hasMore;
+
+  const PickingListSnapshot._({
+    required this.pickings,
+    required this.previous,
+    required this.currentPage,
+    required this.hasNextPage,
+    required this.totals,
+    required this.globalCount,
+    required this.offsets,
+    required this.hasMore,
+  });
 }

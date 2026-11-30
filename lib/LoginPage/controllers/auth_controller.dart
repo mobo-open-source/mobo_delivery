@@ -48,15 +48,15 @@ class AuthController {
   /// - `useLocalAuth`: whether biometric/PIN authentication is required
   ///
   /// This method should be called early in the app lifecycle (e.g. after splash screen).
+  ///
+  /// A saved session is re-checked: if Inventory was uninstalled or this
+  /// account lost access to it, the session is cleared. An unreachable server
+  /// changes nothing.
   Future<void> handleAuthentication(
     BuildContext context,
     AuthModel authModel,
   ) async {
     if (authModel.isLoggedIn) {
-      // A saved session is not a licence to walk in: Inventory may have been
-      // uninstalled, or this account's access to it withdrawn, since the last
-      // sign-in. Only a definite "no" ends the session — an unreachable server
-      // says nothing and changes nothing.
       final problem = await AppInstallCheck().storedSessionProblem();
       if (problem != null) {
         await CompanySessionManager.clearSessionData();

@@ -8,6 +8,7 @@ import '../../Update/version_check_service.dart';
 import '../../core/session/database_expiry.dart';
 import '../controllers/auth_controller.dart';
 import '../services/storage_service.dart';
+import 'splash_video_frame.dart';
 
 /// The first screen shown when the app launches.
 ///
@@ -110,15 +111,9 @@ class _SplashScreenState extends State<SplashScreen> {
 
     return Scaffold(
       body: videoController.value.isInitialized
-          ? SizedBox.expand(
-              child: FittedBox(
-                fit: BoxFit.cover,
-                child: SizedBox(
-                  width: videoController.value.size.width,
-                  height: videoController.value.size.height,
-                  child: VideoPlayer(videoController),
-                ),
-              ),
+          ? SplashVideoFrame(
+              videoSize: videoController.value.size,
+              video: () => VideoPlayer(videoController),
             )
           : Center(
               child: ClipOval(

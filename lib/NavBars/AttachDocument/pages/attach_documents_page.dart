@@ -224,9 +224,6 @@ class _AttachDocumentsPageState extends State<AttachDocumentsPage> {
 
   Widget _buildFilterIndicator(bool isDark, int count, bool hasGroupBy) {
     if (count == 0) {
-      // The group-by pill stands in for this line when grouping is the only
-      // thing active, so "No filters applied" never contradicts a visibly
-      // grouped list.
       if (hasGroupBy) return const SizedBox.shrink();
       return Text(
         'No filters applied',

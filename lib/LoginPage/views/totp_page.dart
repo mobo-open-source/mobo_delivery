@@ -53,6 +53,9 @@ class TotpPage extends StatefulWidget {
 ///   - Extracts session_id cookie on successful login
 ///   - Saves session & account data
 ///   - Checks for required modules before proceeding to Dashboard
+///
+/// The WebView is configured through `initialSettings`, not the deprecated
+/// `initialOptions`, which split values per platform and left iOS unset.
 class _TotpPageState extends State<TotpPage> {
   InAppWebViewController? _webController;
   final _totpController = TextEditingController();
@@ -220,9 +223,6 @@ class _TotpPageState extends State<TotpPage> {
                     '$_activeServerUrl/web/login?db=${widget.database}',
                   ),
                 ),
-                // Must stay `initialSettings`: the deprecated `initialOptions`
-                // pair splits its values across per-platform blocks, and this
-                // screen only ever filled in the Android one.
                 initialSettings: InAppWebViewSettings(
                   javaScriptEnabled: true,
                   cacheEnabled: false,
@@ -337,8 +337,6 @@ class _TotpPageState extends State<TotpPage> {
               ),
             ),
 
-          // Last in the stack so it stays tappable over the loading overlay:
-          // a login page that never finishes loading must not trap the user.
           Positioned(
             top: 0,
             left: 0,

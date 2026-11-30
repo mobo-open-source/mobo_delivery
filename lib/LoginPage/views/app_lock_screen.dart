@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/auth_model.dart';
 import '../services/auth_service.dart';
@@ -36,6 +37,9 @@ class _AppLockScreenState extends State<AppLockScreen> {
     });
   }
 
+  /// Unlocks on success, and also when the device cannot offer biometrics at
+  /// all — otherwise there would be no way past the lock. In that case the
+  /// app lock is switched off.
   Future<void> _performAuthentication() async {
     if (_isAuthenticating) return;
 
@@ -53,10 +57,12 @@ class _AppLockScreenState extends State<AppLockScreen> {
         _isAuthenticating = false;
       });
 
-      // A device that cannot offer biometrics at all must not be held here:
-      // there would be no way past the lock.
       if (result == AuthenticationResult.success ||
           result == AuthenticationResult.unavailable) {
+        if (result == AuthenticationResult.unavailable) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setBool('biometricEnabled', false);
+        }
         setState(() {
           _authenticationFailed = false;
           _errorMessage = null;

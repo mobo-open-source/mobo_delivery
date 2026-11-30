@@ -67,3 +67,5 @@ app.*.map.json
 .claude/
 devtools_options.yaml
 *.code-workspace
+check_elf_alignment.sh
+coverage/

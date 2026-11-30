@@ -334,6 +334,9 @@ class _CredentialsPageState extends State<CredentialsPage> {
   /// 3. Save session + credentials
   /// 4. Check required modules
   /// 6. Navigate to Dashboard or show error / 2FA screen
+  ///
+  /// Module access is checked before anything is saved, so a rejected
+  /// sign-in leaves no session, URL history or saved password behind.
   Future<void> _login() async {
     String baseUrl = widget.url.trim();
 
@@ -370,10 +373,6 @@ class _CredentialsPageState extends State<CredentialsPage> {
           return;
         }
 
-        // Asked before anything is written: a rejected sign-in must not leave
-        // the session, the URL history or the saved password behind. The
-        // credentials this needs are already in preferences, put there by
-        // CompanySessionManager.loginAndSaveSession.
         final access = await AppInstallCheck().evaluateAccess();
         if (access != AccessCheckStatus.ok) {
           await CompanySessionManager.clearSessionData();

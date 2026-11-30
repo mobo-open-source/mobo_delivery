@@ -54,3 +54,13 @@ class UpdateProfilePicture extends DashboardEvent {
   final Uint8List bytes;
   const UpdateProfilePicture(this.bytes);
 }
+
+/// The Odoo server became reachable or unreachable, as reported by
+/// `ConnectivityService.onServerChanged`. Drives the offline banner.
+class ServerReachabilityChanged extends DashboardEvent {
+  final bool reachable;
+  const ServerReachabilityChanged(this.reachable);
+
+  @override
+  List<Object?> get props => [reachable];
+}

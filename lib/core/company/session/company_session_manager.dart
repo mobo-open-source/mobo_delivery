@@ -872,6 +872,10 @@ class CompanySessionManager {
   }
 
   /// Executes RPC call with automatic session recovery.
+  ///
+  /// Only Odoo's own "session expired" ends the session. An HTML page or a 403
+  /// that a fresh login cannot get past is the server, or something in front
+  /// of it, failing, and is rethrown instead of signing the user out.
   static Future<T> callWithSession<T>(
     Future<T> Function(OdooClient client) action,
   ) async {
@@ -903,10 +907,6 @@ class CompanySessionManager {
 
         final refreshed = await refreshSession();
         if (!refreshed) {
-          // Only Odoo's own "session expired" proves the login is gone. An
-          // HTML page or a 403 that a fresh login could not get past is the
-          // server, or something in front of it, failing — ending the session
-          // over that signed people out in the middle of an outage.
           if (expired) throw const SessionUnrecoverableException();
           rethrow;
         }
@@ -934,10 +934,10 @@ class CompanySessionManager {
   }
 
   /// Clears session data and navigates to the login screen.
+  ///
+  /// A second call while one is in progress is ignored, so two screens hitting
+  /// the same dead session cannot stack two dialogs.
   static Future<void> logout(BuildContext context) async {
-    // Two screens hitting the same dead session at once each asked for a
-    // logout; the second stacked another dialog, and its pop then removed
-    // the login screen instead.
     if (_isLoggingOut) return;
     _isLoggingOut = true;
     try {
