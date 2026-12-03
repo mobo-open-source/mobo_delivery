@@ -5,8 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
 
-import 'package:loading_animation_widget/loading_animation_widget.dart';
-import 'package:odoo_delivery_app/LoginPage/views/webview_screen.dart';
+import '../widgets/login_button.dart';
 
 import '../services/reset_password_service.dart';
 
@@ -14,7 +13,7 @@ import '../services/reset_password_service.dart';
 ///
 /// This widget displays a form where users can enter their email address.
 /// It communicates with an Odoo server (using provided URL and database)
-/// to send a password reset email or redirect to a web-based reset flow when needed.
+/// to send a password reset email, reporting the outcome in place.
 ///
 /// Supports light/dark theme, animations for success state, haptic feedback,
 /// loading indicators, and proper input validation.
@@ -35,8 +34,7 @@ class ResetPasswordScreen extends StatefulWidget {
 /// State manager for the [ResetPasswordScreen].
 ///
 /// Handles form validation, email sending logic, loading states,
-/// success/error messaging, animations, and navigation to webview
-/// when the server requires browser-based password reset.
+/// success/error messaging and animations.
 class _ResetPasswordScreenState extends State<ResetPasswordScreen>
     with TickerProviderStateMixin {
   final _formKey = GlobalKey<FormState>();
@@ -55,7 +53,6 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
   @override
   void initState() {
     super.initState();
-    // Animation setup for success state
     _successAnimationController = AnimationController(
       duration: const Duration(milliseconds: 600),
       vsync: this,
@@ -89,8 +86,8 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
   /// Validates the form → shows loading state → calls the service
   /// → handles three possible outcomes:
   ///   1. Success → shows animated success message
-  ///   2. Requires webview → navigates to WebViewScreen
-  ///   3. Error → displays error message with haptic feedback
+  ///   2. Error → displays error message with haptic feedback
+
   ///
   /// Prevents action during loading and properly cleans up
   /// when widget is unmounted.
@@ -135,19 +132,6 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
         });
         _successAnimationController.forward();
         await HapticFeedback.selectionClick();
-      } else if (result['requiresWebView'] == true) {
-        await HapticFeedback.lightImpact();
-        if (mounted) {
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (context) => WebViewScreen(
-                url: result['webViewUrl'],
-                title: 'Reset Password',
-              ),
-            ),
-          );
-        }
       } else {
         setState(() {
           _errorMessage = result['message'];
@@ -185,7 +169,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
                 decoration: BoxDecoration(
                   color: isDark ? Colors.grey[950] : Colors.grey[50],
                   image: DecorationImage(
-                    image: AssetImage('assets/background.png'),
+                    image: AssetImage('assets/images/background.png'),
                     fit: BoxFit.cover,
                     colorFilter: ColorFilter.mode(
                       isDark
@@ -251,9 +235,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
                 child: Material(
                   color: Colors.transparent,
                   child: InkWell(
-                    onTap: _isLoading
-                        ? null
-                        : () => Navigator.of(context).pop(),
+                    onTap: () => Navigator.of(context).pop(),
                     borderRadius: BorderRadius.circular(32),
                     child: Container(
                       height: 64,
@@ -261,7 +243,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
                       alignment: Alignment.center,
                       child: Icon(
                         HugeIcons.strokeRoundedArrowLeft01,
-                        color: _isLoading ? Colors.white54 : Colors.white,
+                        color: Colors.white,
                         size: 24,
                       ),
                     ),
@@ -287,8 +269,8 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
         const SizedBox(height: 24),
         Text(
           'Reset Password',
-          style: GoogleFonts.montserrat(
-            fontSize: 28,
+          style: GoogleFonts.manrope(
+            fontSize: 20,
             fontWeight: FontWeight.w600,
             color: Colors.white,
           ),
@@ -297,7 +279,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
         const SizedBox(height: 16),
         Text(
           'Enter your email address and we\'ll send you a link to reset your password',
-          style: GoogleFonts.montserrat(
+          style: GoogleFonts.manrope(
             fontSize: 14,
             color: Colors.white70,
             height: 1.4,
@@ -362,6 +344,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
               hintStyle: GoogleFonts.manrope(
                 fontSize: 14,
                 fontWeight: FontWeight.w400,
+                fontStyle: FontStyle.italic,
                 color: Colors.black.withOpacity(.4),
               ),
               prefixIcon: Icon(HugeIcons.strokeRoundedMail01, size: 20),
@@ -371,7 +354,11 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
                     : Colors.black54,
               ),
               suffixIcon: _emailHasError
-                  ? Icon(Icons.error_outline, color: Colors.red, size: 20)
+                  ? Icon(
+                      HugeIcons.strokeRoundedAlert02,
+                      color: Colors.red,
+                      size: 20,
+                    )
                   : null,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(12),
@@ -427,48 +414,31 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
           ),
 
           const SizedBox(height: 24),
-          SizedBox(
-            height: 48,
-            child: ElevatedButton(
-              onPressed: _isLoading ? null : _sendResetEmail,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.black,
-                foregroundColor: Colors.white,
-                disabledBackgroundColor: Colors.black.withOpacity(.75),
-                disabledForegroundColor: Colors.white,
-                overlayColor: Colors.transparent,
-                surfaceTintColor: Colors.transparent,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+          LoginButton(
+            text: 'Send',
+            isLoading: _isLoading,
+            loadingWidget: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  'Sending',
+                  style: GoogleFonts.manrope(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              child: _isLoading
-                  ? Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          'Sending',
-                          style: GoogleFonts.manrope(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        LoadingAnimationWidget.staggeredDotsWave(
-                          color: Colors.white,
-                          size: 28,
-                        ),
-                      ],
-                    )
-                  : Text(
-                      'Send',
-                      style: GoogleFonts.manrope(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                const SizedBox(width: 12),
+                const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                    color: Colors.white,
+                    strokeWidth: 2.5,
+                  ),
+                ),
+              ],
             ),
+            onPressed: _isLoading ? null : _sendResetEmail,
           ),
         ],
       ),
@@ -494,7 +464,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
           const SizedBox(height: 16),
           Text(
             'Email Sent!',
-            style: GoogleFonts.montserrat(
+            style: GoogleFonts.manrope(
               fontSize: 18,
               fontWeight: FontWeight.w600,
               color: Colors.white,
@@ -510,6 +480,17 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
             ),
             textAlign: TextAlign.center,
           ),
+          const SizedBox(height: 10),
+          Text(
+            "Didn't get it? Check your spam folder, or contact your "
+            "administrator.",
+            style: GoogleFonts.manrope(
+              fontSize: 12,
+              color: Colors.white60,
+              height: 1.4,
+            ),
+            textAlign: TextAlign.center,
+          ),
         ],
       ),
     );
@@ -517,27 +498,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen>
 
   /// Builds the "Back to Login" button shown after success.
   Widget _buildBackToLoginButton() {
-    return SizedBox(
-      height: 48,
-      child: ElevatedButton(
-        onPressed: () => Navigator.of(context).pop(),
-        style: ElevatedButton.styleFrom(
-          backgroundColor: Colors.black,
-          foregroundColor: Colors.white,
-          disabledBackgroundColor: Colors.black.withOpacity(.75),
-          disabledForegroundColor: Colors.white,
-          overlayColor: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-        child: Text(
-          'Back to Login',
-          style: GoogleFonts.manrope(fontSize: 14, fontWeight: FontWeight.w600),
-        ),
-      ),
+    return LoginButton(
+      text: 'Back to Login',
+      onPressed: () => Navigator.of(context).pop(),
     );
   }
 }

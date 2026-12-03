@@ -3,9 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:video_player/video_player.dart';
 import '../../Rating/review_service.dart';
+import '../../Update/update_available_page.dart';
+import '../../Update/version_check_service.dart';
+import '../../core/session/database_expiry.dart';
 import '../controllers/auth_controller.dart';
-import '../services/auth_service.dart';
 import '../services/storage_service.dart';
+import 'splash_video_frame.dart';
 
 /// The first screen shown when the app launches.
 ///
@@ -34,11 +37,7 @@ class _SplashScreenState extends State<SplashScreen> {
   void initState() {
     super.initState();
 
-    // Initialize authentication controller with required services
-    _authController = AuthController(
-      authService: AuthService(),
-      storageService: StorageService(),
-    );
+    _authController = AuthController(storageService: StorageService());
 
     _startAuthCheck();
 
@@ -60,8 +59,37 @@ class _SplashScreenState extends State<SplashScreen> {
   /// This method runs once during initialization and does not repeat.
   Future<void> _startAuthCheck() async {
     await Future.delayed(const Duration(seconds: 3));
+
+    await _maybeShowUpdatePage();
+    if (!mounted) return;
+
+    // Checked before the stored session is honoured, so a database whose
+    // subscription lapsed while the app was closed cannot carry the user
+    // straight back in.
+    final expired = await DatabaseExpiry.enforceOnStoredSession(force: true);
+    if (expired || !mounted) return;
+
     final authModel = await _authController.checkLoginStatus();
     await _authController.handleAuthentication(context, authModel);
+  }
+
+  /// Shows the optional update page when a newer store version exists, and
+  /// waits until the user dismisses it before returning so auth can resume.
+  Future<void> _maybeShowUpdatePage() async {
+    final service = VersionCheckService();
+    final result = await service.check();
+    if (!result.updateAvailable || !mounted) return;
+
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => UpdateAvailablePage(
+          latestVersion: result.storeVersion!,
+          isRequired: false,
+          onUpdate: service.openStore,
+          onSkip: () => Navigator.of(context).pop(),
+        ),
+      ),
+    );
   }
 
   @override
@@ -83,26 +111,20 @@ class _SplashScreenState extends State<SplashScreen> {
 
     return Scaffold(
       body: videoController.value.isInitialized
-          ? SizedBox.expand(
-        child: FittedBox(
-          fit: BoxFit.cover,
-          child: SizedBox(
-            width: videoController.value.size.width,
-            height: videoController.value.size.height,
-            child: VideoPlayer(videoController),
-          ),
-        ),
-      )
+          ? SplashVideoFrame(
+              videoSize: videoController.value.size,
+              video: () => VideoPlayer(videoController),
+            )
           : Center(
-        child: ClipOval(
-          child: Image.asset(
-            'assets/icon.png',
-            width: 200,
-            height: 200,
-            fit: BoxFit.cover,
-          ),
-        ),
-      ),
+              child: ClipOval(
+                child: Image.asset(
+                  'assets/icons/icon.png',
+                  width: 200,
+                  height: 200,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
     );
   }
 }

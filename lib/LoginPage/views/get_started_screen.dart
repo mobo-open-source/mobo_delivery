@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:carousel_slider/carousel_slider.dart';
 import 'package:dots_indicator/dots_indicator.dart';
 import 'package:flutter/material.dart';
@@ -26,10 +25,10 @@ class _GetStartedScreenState extends State<GetStartedScreen> {
   ///
   /// Uses different files for iOS and Android to allow platform-optimized visuals.
   String _getImagePath(String baseName) {
-    if (Platform.isIOS) {
-      return 'assets/${baseName}ios.jpg';
+    if (Theme.of(context).platform == TargetPlatform.iOS) {
+      return 'assets/images/${baseName}ios.jpg';
     }
-    return 'assets/$baseName.jpg';
+    return 'assets/images/$baseName.jpg';
   }
 
   late final List<Map<String, String>> onboardingData = [
@@ -265,7 +264,7 @@ class _GetStartedScreenState extends State<GetStartedScreen> {
         Text(
           onboardingData[currentIndex]['title']!,
           textAlign: TextAlign.center,
-          style: GoogleFonts.dmSans(
+          style: GoogleFonts.manrope(
             fontSize: fontSize,
             fontWeight: FontWeight.bold,
             color: Colors.white,
@@ -286,7 +285,7 @@ class _GetStartedScreenState extends State<GetStartedScreen> {
         Text(
           onboardingData[currentIndex]['description']!,
           textAlign: TextAlign.center,
-          style: GoogleFonts.inter(
+          style: GoogleFonts.manrope(
             fontSize: descSize,
             color: Colors.white.withOpacity(0.8),
             height: 1.6,
@@ -324,7 +323,7 @@ class _GetStartedScreenState extends State<GetStartedScreen> {
             ),
             child: Text(
               'Get Started',
-              style: GoogleFonts.inter(
+              style: GoogleFonts.manrope(
                 fontSize: isDesktop ? 18 : 17,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.3,

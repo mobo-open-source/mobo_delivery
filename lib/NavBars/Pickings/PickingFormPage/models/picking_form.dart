@@ -77,6 +77,21 @@ class PickingForm {
   @HiveField(20)
   final int? locationDestIdInt;
 
+  /// Odoo's `is_locked`. Defaults to true, matching the field's own default,
+  /// so a cached row written before this field existed does not read as
+  /// unlocked and offer a Lock action that Odoo would not.
+  @HiveField(21)
+  final bool isLocked;
+
+  /// Odoo's `backorder_id` — "Back Order of". Set when this picking is the
+  /// remainder of a shipment that was partially processed, pointing at the
+  /// picking that carries the already-processed part. Stored in Odoo's
+  /// `[id, display_name]` form so the reference can be shown without a
+  /// second read. Null on a picking that is not a backorder, which is the
+  /// normal case.
+  @HiveField(22)
+  final List<dynamic>? backorderId;
+
   PickingForm({
     required this.id,
     required this.name,
@@ -99,6 +114,8 @@ class PickingForm {
     this.pickingTypeCode,
     this.locationIdInt,
     this.locationDestIdInt,
+    this.isLocked = true,
+    this.backorderId,
   });
 
   /// Creates a `PickingForm` from Odoo JSON response (search_read result)
@@ -106,28 +123,62 @@ class PickingForm {
   /// Handles type safety and fallbacks for missing/invalid fields.
   /// Uses safe casting with defaults where possible.
   factory PickingForm.fromJson(Map<String, dynamic> json) {
+    int? extractId(dynamic raw) {
+      if (raw is List && raw.isNotEmpty && raw.first is int) {
+        return raw.first as int;
+      }
+      if (raw is int) return raw;
+      return null;
+    }
+
     return PickingForm(
       id: json['id'] is int ? json['id'] : 0,
       name: json['name'] is String ? json['name'] : '',
       partnerId: json['partner_id'] is List ? json['partner_id'] : null,
-      pickingTypeId: json['picking_type_id'] is List ? json['picking_type_id'] : null,
-      scheduledDate: json['scheduled_date'] is String ? json['scheduled_date'] : null,
-      dateDeadline: json['date_deadline'] is String ? json['date_deadline'] : null,
+      pickingTypeId: json['picking_type_id'] is List
+          ? json['picking_type_id']
+          : null,
+      scheduledDate: json['scheduled_date'] is String
+          ? json['scheduled_date']
+          : null,
+      dateDeadline: json['date_deadline'] is String
+          ? json['date_deadline']
+          : null,
       dateDone: json['date_done'] is String ? json['date_done'] : null,
-      productsAvailability: json['products_availability'] is String ? json['products_availability'] : null,
+      productsAvailability: json['products_availability'] is String
+          ? json['products_availability']
+          : null,
       origin: json['origin'] is String ? json['origin'] : null,
       state: json['state'] is String ? json['state'] : 'draft',
-      note: json['note'] is String ? json['note'] : (json['note'] == false ? null : json['note']?.toString()),
+      isLocked: json['is_locked'] is bool ? json['is_locked'] : true,
+      note: json['note'] is String
+          ? json['note']
+          : (json['note'] == false ? null : json['note']?.toString()),
       moveType: json['move_type'] is String ? json['move_type'] : null,
       userId: json['user_id'] is List ? json['user_id'] : null,
       groupId: json['group_id'] is List ? json['group_id'] : null,
       companyId: json['company_id'] is List ? json['company_id'] : null,
       returnCount: json['return_count'] is int ? json['return_count'] : 0,
-      returnIds: json['return_ids'] != null ? List<int>.from(json['return_ids']) : null,
-      showCheckAvailability: json['show_check_availability'] is bool ? json['show_check_availability'] : false,
-      pickingTypeCode: json['picking_type_code'] is String ? json['picking_type_code'] : null,
-      locationIdInt: json['location_id_int'] is int ? json['location_id_int'] : null,
-      locationDestIdInt: json['location_dest_id_int'] is int ? json['location_dest_id_int'] : null,
+      returnIds: json['return_ids'] != null
+          ? List<int>.from(json['return_ids'])
+          : null,
+      showCheckAvailability: json['show_check_availability'] is bool
+          ? json['show_check_availability']
+          : false,
+      pickingTypeCode: json['picking_type_code'] is String
+          ? json['picking_type_code']
+          : null,
+      locationIdInt:
+          extractId(json['location_id']) ??
+          (json['location_id_int'] is int
+              ? json['location_id_int'] as int
+              : null),
+      locationDestIdInt:
+          extractId(json['location_dest_id']) ??
+          (json['location_dest_id_int'] is int
+              ? json['location_dest_id_int'] as int
+              : null),
+      backorderId: json['backorder_id'] is List ? json['backorder_id'] : null,
     );
   }
 
@@ -149,6 +200,7 @@ class PickingForm {
       'products_availability': productsAvailability,
       'origin': origin,
       'state': state,
+      'is_locked': isLocked,
       'note': note,
       'move_type': moveType,
       'user_id': userId,
@@ -160,6 +212,7 @@ class PickingForm {
       'picking_type_code': pickingTypeCode,
       'location_id_int': locationIdInt,
       'location_dest_id_int': locationDestIdInt,
+      'backorder_id': backorderId,
     };
   }
 }

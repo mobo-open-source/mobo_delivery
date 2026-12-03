@@ -1,14 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../session/company_session_manager.dart';
 
-/// Manages company selection, allowed companies list, and switching logic.
-///
-/// Handles:
-/// - Loading companies from server
-/// - Persisting selection using SharedPreferences
-/// - Syncing selected company with backend session
 class CompanyProvider extends ChangeNotifier {
   List<Map<String, dynamic>> _companies = [];
   int? _selectedCompanyId;
@@ -17,19 +14,22 @@ class CompanyProvider extends ChangeNotifier {
   bool _switching = false;
   String? _error;
 
+  /// Prevents a thundering herd if `initialize()` is called multiple times
+  /// while the first invocation is in-flight (e.g. widget rebuilds).
+  Future<void>? _initializeFuture;
+
+  /// Tracks whether we've already scheduled the one-shot retry after an
+  /// empty/failed first attempt. Reset when we get a valid response or
+  /// when [refreshCompaniesList] is called explicitly.
+  bool _didAutoRetry = false;
+
   List<Map<String, dynamic>> get companies => _companies;
-
   int? get selectedCompanyId => _selectedCompanyId;
-
   List<int> get selectedAllowedCompanyIds => _selectedAllowedCompanyIds;
-
   bool get isLoading => _loading;
-
   bool get isSwitching => _switching;
-
   String? get error => _error;
 
-  /// Returns currently selected company object.
   Map<String, dynamic>? get selectedCompany {
     if (_selectedCompanyId == null) return null;
     try {
@@ -39,16 +39,12 @@ class CompanyProvider extends ChangeNotifier {
     }
   }
 
-  /// Updates allowed companies list and syncs with session + local storage.
   Future<void> setAllowedCompanies(List<int> allowedIds) async {
     final availableIds = _companies.map((c) => c['id'] as int).toSet();
-
-    // Keep only valid companies
     final filtered = allowedIds
         .where((id) => availableIds.contains(id))
         .toList();
 
-    // Always ensure selected company is allowed
     if (_selectedCompanyId != null && !filtered.contains(_selectedCompanyId)) {
       filtered.add(_selectedCompanyId!);
     }
@@ -65,18 +61,28 @@ class CompanyProvider extends ChangeNotifier {
         allowedCompanyIds: _selectedAllowedCompanyIds,
       );
     }
+    HapticFeedback.lightImpact();
     notifyListeners();
   }
 
-  /// Initializes companies, restores saved selections, and syncs with server.
-  Future<void> initialize() async {
+  /// De-duplicated entry point. Multiple concurrent callers share the same
+  /// in-flight future; on completion, `_initializeFuture` is reset so the
+  /// next caller triggers a fresh fetch (important for retry-after-failure).
+  Future<void> initialize() {
+    if (_initializeFuture != null) return _initializeFuture!;
+    _initializeFuture = _initialize().whenComplete(() {
+      _initializeFuture = null;
+    });
+    return _initializeFuture!;
+  }
+
+  Future<void> _initialize() async {
     _loading = true;
     _error = null;
     notifyListeners();
     try {
       final session = await CompanySessionManager.getCurrentSession();
 
-      // No session → reset state
       if (session == null || session.userId == null) {
         _companies = [];
         _selectedCompanyId = null;
@@ -85,7 +91,6 @@ class CompanyProvider extends ChangeNotifier {
         return;
       }
 
-      // Fetch user company info
       final userRes = await CompanySessionManager.safeCallKwWithoutCompany({
         'model': 'res.users',
         'method': 'read',
@@ -94,7 +99,7 @@ class CompanyProvider extends ChangeNotifier {
           ['company_id', 'company_ids'],
         ],
         'kwargs': {},
-      });
+      }).timeout(const Duration(seconds: 15));
 
       List<int> companyIds = [];
       int? currentCompanyId;
@@ -118,7 +123,6 @@ class CompanyProvider extends ChangeNotifier {
         return;
       }
 
-      // Fetch company details
       final companiesRes = await CompanySessionManager.safeCallKwWithoutCompany(
         {
           'model': 'res.company',
@@ -133,7 +137,7 @@ class CompanyProvider extends ChangeNotifier {
             'order': 'name asc',
           },
         },
-      );
+      ).timeout(const Duration(seconds: 15));
 
       final serverCompanies = (companiesRes is List)
           ? companiesRes.cast<Map<String, dynamic>>()
@@ -146,10 +150,10 @@ class CompanyProvider extends ChangeNotifier {
       }
 
       final prefs = await SharedPreferences.getInstance();
-
-      // Restore local selections
       final restoredId = prefs.getInt('selected_company_id');
-      final pendingId = prefs.getInt('pending_company_id');
+
+      await prefs.remove('pending_company_id');
+
       final restoredAllowed =
           prefs
               .getStringList('selected_allowed_company_ids')
@@ -159,7 +163,6 @@ class CompanyProvider extends ChangeNotifier {
           [];
 
       int? desiredId =
-          pendingId ??
           restoredId ??
           currentCompanyId ??
           (companyIds.isNotEmpty ? companyIds.first : null);
@@ -173,7 +176,6 @@ class CompanyProvider extends ChangeNotifier {
           ? restoredValid
           : defaultAllowed;
 
-      // Ensure selected company is always allowed
       if (_selectedCompanyId != null &&
           !_selectedAllowedCompanyIds.contains(_selectedCompanyId)) {
         _selectedAllowedCompanyIds = [
@@ -198,8 +200,6 @@ class CompanyProvider extends ChangeNotifier {
       }
 
       final prefs2 = await SharedPreferences.getInstance();
-
-      // Persist final selection
       if (_selectedCompanyId != null) {
         await prefs2.setInt('selected_company_id', _selectedCompanyId!);
       }
@@ -208,46 +208,33 @@ class CompanyProvider extends ChangeNotifier {
         _selectedAllowedCompanyIds.map((e) => e.toString()).toList(),
       );
 
-      // Sync selection to session
       if (_selectedCompanyId != null) {
         await CompanySessionManager.updateCompanySelection(
           companyId: _selectedCompanyId!,
           allowedCompanyIds: _selectedAllowedCompanyIds,
         );
       }
-
-      // Apply pending switch if exists
-      if (pendingId != null && companyIds.contains(pendingId)) {
-        try {
-          await _applyCompanyOnServer(session.userId!, pendingId);
-          await CompanySessionManager.refreshSession();
-          await CompanySessionManager.restoreSession(companyId: pendingId);
-          await prefs.remove('pending_company_id');
-        } catch (_) {}
-      } else if (desiredId != null &&
-          currentCompanyId != desiredId &&
-          companyIds.contains(desiredId)) {
-        try {
-          await _applyCompanyOnServer(session.userId!, desiredId);
-          await CompanySessionManager.refreshSession();
-          await CompanySessionManager.restoreSession(companyId: desiredId);
-        } catch (_) {}
-      }
     } catch (e) {
-      try {
-        if (_companies.isEmpty) {
-          _error = e.toString();
-        }
-      } catch (_) {
+      if (_companies.isEmpty) {
         _error = e.toString();
       }
     } finally {
       _loading = false;
       notifyListeners();
     }
+
+    if (_companies.isEmpty && !_didAutoRetry) {
+      _didAutoRetry = true;
+      Timer(const Duration(seconds: 3), () {
+        if (_companies.isEmpty) {
+          initialize();
+        }
+      });
+    } else if (_companies.isNotEmpty) {
+      _didAutoRetry = false;
+    }
   }
 
-  /// Refresh companies list from server.
   Future<void> refreshCompaniesList() async {
     _loading = true;
     notifyListeners();
@@ -256,7 +243,7 @@ class CompanyProvider extends ChangeNotifier {
       final list = await CompanySessionManager.getAllowedCompaniesList();
       if (list.isNotEmpty) {
         _companies = list;
-      } else {}
+      }
     } catch (_) {
     } finally {
       _loading = false;
@@ -264,73 +251,49 @@ class CompanyProvider extends ChangeNotifier {
     }
   }
 
-  /// Switches active company and syncs with backend.
   Future<bool> switchCompany(int companyId) async {
     if (_selectedCompanyId == companyId) return true;
 
-    bool applied = false;
-    _switching = true;
-    notifyListeners();
+    try {
+      _switching = true;
+      _error = null;
+      notifyListeners();
 
-    final prefs = await SharedPreferences.getInstance();
-    final session = await CompanySessionManager.getCurrentSession();
+      _selectedCompanyId = companyId;
 
-    await prefs.setInt('selected_company_id', companyId);
+      if (!_selectedAllowedCompanyIds.contains(companyId)) {
+        _selectedAllowedCompanyIds = [..._selectedAllowedCompanyIds, companyId];
+      }
 
-    final allowed = {..._selectedAllowedCompanyIds, companyId}.toList();
-    await prefs.setStringList(
-      'selected_allowed_company_ids',
-      allowed.map((e) => e.toString()).toList(),
-    );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('selected_company_id', companyId);
+      await prefs.setStringList(
+        'selected_allowed_company_ids',
+        _selectedAllowedCompanyIds.map((e) => e.toString()).toList(),
+      );
 
-    _selectedAllowedCompanyIds = allowed;
-    _selectedCompanyId = companyId;
-    notifyListeners();
+      await prefs.remove('pending_company_id');
 
-    if (session == null) {
-      await prefs.setInt('pending_company_id', companyId);
-      _switching = false;
+      await CompanySessionManager.updateCompanySelection(
+        companyId: companyId,
+        allowedCompanyIds: _selectedAllowedCompanyIds,
+      );
+
+      await refreshCompaniesList();
+
+      HapticFeedback.lightImpact();
+      return true;
+    } catch (e) {
+      _error = e.toString();
+      HapticFeedback.vibrate();
       notifyListeners();
       return false;
+    } finally {
+      _switching = false;
+      notifyListeners();
     }
-
-    try {
-      await _applyCompanyOnServer(session.userId!, companyId);
-      await CompanySessionManager.refreshSession();
-      await CompanySessionManager.restoreSession(companyId: companyId);
-      await prefs.remove('pending_company_id');
-      applied = true;
-    } catch (_) {
-      await prefs.setInt('pending_company_id', companyId);
-      applied = false;
-    }
-
-    _switching = false;
-    notifyListeners();
-    await refreshCompaniesList();
-    return applied;
   }
 
-  /// Applies selected company on backend user session.
-  Future<void> _applyCompanyOnServer(int userId, int companyId) async {
-    final allowed = _selectedAllowedCompanyIds.isNotEmpty
-        ? _selectedAllowedCompanyIds
-        : [companyId];
-
-    await CompanySessionManager.callKwWithCompany({
-      'model': 'res.users',
-      'method': 'write',
-      'args': [
-        [userId],
-        {'company_id': companyId},
-      ],
-      'kwargs': {
-        'context': {'allowed_company_ids': allowed, 'company_id': companyId},
-      },
-    });
-  }
-
-  /// Toggles allowed company selection.
   Future<void> toggleAllowedCompany(int companyId) async {
     if (_selectedAllowedCompanyIds.contains(companyId)) {
       if (companyId == _selectedCompanyId) {
@@ -356,23 +319,21 @@ class CompanyProvider extends ChangeNotifier {
       );
     }
 
+    HapticFeedback.selectionClick();
     notifyListeners();
   }
 
-  /// Allows all companies.
   Future<void> selectAllCompanies() async {
     final allIds = _companies.map((c) => c['id'] as int).toList();
     await setAllowedCompanies(allIds);
   }
 
-  /// Keeps only selected company allowed.
   Future<void> deselectAllCompanies() async {
     if (_selectedCompanyId != null) {
       await setAllowedCompanies([_selectedCompanyId!]);
     }
   }
 
-  /// Checks if company is allowed.
   bool isCompanyAllowed(int companyId) {
     return _selectedAllowedCompanyIds.contains(companyId);
   }

@@ -3,21 +3,25 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
-import 'package:loading_animation_widget/loading_animation_widget.dart';
+import '../../../shared/widgets/buttons/mobo_button.dart';
+import '../../../shared/widgets/loaders/loading_widget.dart';
+import '../../../LoginPage/widgets/login_button.dart';
 import 'package:odoo_delivery_app/Dashboard/screens/SwitchAccount/server_url_screen.dart';
 import 'package:odoo_delivery_app/Dashboard/screens/dashboard/pages/dashboard.dart';
-import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../LoginPage/models/session_model.dart';
 import '../../../LoginPage/services/app_install_check.dart';
+import '../../../LoginPage/services/auth_service.dart';
+import '../../../core/session/database_expiry.dart';
+import '../../../shared/utils/odoo_error_message.dart';
 import '../../../LoginPage/views/totp_page.dart';
 import '../../../core/company/services/connectivity_service.dart';
 import '../../../core/company/session/company_session_manager.dart';
-import '../../../core/providers/motion_provider.dart';
 import '../../../core/security/secure_storage_service.dart';
 import '../../../shared/utils/globals.dart';
 import '../../services/storage_service.dart';
+import '../../../shared/utils/odoo_version.dart';
 
 /// Screen used to add or switch user credentials for a specific server.
 ///
@@ -72,7 +76,14 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
   @override
   void initState() {
     super.initState();
+    CompanySessionManager.beginAccountFlow();
     _loadPreviousSessionData();
+  }
+
+  @override
+  void dispose() {
+    CompanySessionManager.endAccountFlow();
+    super.dispose();
   }
 
   Future<void> _loadPreviousSessionData() async {
@@ -177,6 +188,72 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
       if (!success) throw Exception("Authentication failed.");
 
       final session = await CompanySessionManager.getCurrentSession();
+
+      if (session != null && session.isPortal) {
+        if (_hadPreviousSession &&
+            _previousUrl != null &&
+            _previousDatabase != null) {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('url', _previousUrl!);
+          await prefs.setString('database', _previousDatabase!);
+          await prefs.setString('selectedDatabase', _previousDatabase!);
+          await prefs.setString('sessionId', _previousSessionId!);
+          await prefs.setString('userName', widget.session.userName ?? '');
+          await prefs.setString('userLogin', widget.session.userLogin ?? '');
+          await prefs.setInt('userId', widget.session.userId ?? 0);
+          await prefs.setString(
+            'serverVersion',
+            widget.session.serverVersion ?? '',
+          );
+          await prefs.setString('userLang', widget.session.userLang ?? '');
+          await prefs.setInt('partnerId', widget.session.partnerId ?? 0);
+          await prefs.setString(
+            'userTimezone',
+            widget.session.userTimezone ?? '',
+          );
+          if (widget.session.companyId != null) {
+            await prefs.setInt('companyId', widget.session.companyId!);
+          } else {
+            await prefs.remove('companyId');
+          }
+          await prefs.setString(
+            'company_name',
+            widget.session.companyName ?? '',
+          );
+          await prefs.setBool('isSystem', widget.session.isSystem);
+          await prefs.setInt('version', widget.session.version ?? 0);
+          await prefs.setStringList(
+            'allowed_company_ids',
+            widget.session.allowedCompanyIds.map((e) => e.toString()).toList(),
+          );
+          await CompanySessionManager.clearSessionCache();
+          await CompanySessionManager.forceRefreshFromPrefs();
+        }
+        if (context.mounted) showPortalUserDialog(context);
+        return;
+      }
+
+      String profileImage = '';
+      if (session?.userId != null) {
+        try {
+          final res = await CompanySessionManager.callKwWithCompany({
+            'model': 'res.users',
+            'method': 'read',
+            'args': [
+              [session!.userId],
+              ['image_1920'],
+            ],
+            'kwargs': {},
+          });
+          if (res is List && res.isNotEmpty) {
+            final raw = odooBinaryContent((res.first as Map)['image_1920']);
+            if (raw is String && raw.isNotEmpty && raw != 'false') {
+              profileImage = raw;
+            }
+          }
+        } catch (_) {}
+      }
+
       final storageService = DashboardStorageService();
       await storageService.saveAccount({
         'userName': session?.userName,
@@ -189,11 +266,12 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
         'userTimezone': session?.userTimezone,
         'companyId': session?.companyId,
         'companyName': session?.companyName,
+        'allowedCompanyIds': session?.allowedCompanyIds ?? [],
         'isSystem': session?.isSystem,
         'url': url,
         'database': widget.database,
         'selectedDatabase': widget.database,
-        'image': '',
+        'image': profileImage,
       });
 
       final prefs = await SharedPreferences.getInstance();
@@ -208,12 +286,8 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
 
       if (context.mounted) {
         final checker = AppInstallCheck();
-        final isInstalled = await checker.checkRequiredModules();
-
-        final motionProvider = Provider.of<MotionProvider>(
-          context,
-          listen: false,
-        );
+        final access = await checker.evaluateAccess();
+        final isInstalled = access == AccessCheckStatus.ok;
         if (!isInstalled) {
           await prefs.remove('lastUsername');
           await storageService.removeAccount(
@@ -240,7 +314,9 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
             await prefs.setString('userLogin', widget.session.userLogin!);
             await prefs.setInt('userId', widget.session.userId!);
             await prefs.setString(
-                'serverVersion', widget.session.serverVersion!);
+              'serverVersion',
+              widget.session.serverVersion!,
+            );
             await prefs.setString('userLang', widget.session.userLang!);
             await prefs.setInt('partnerId', widget.session.partnerId!);
             await prefs.setString('userTimezone', widget.session.userTimezone!);
@@ -263,14 +339,18 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
               context,
               MaterialPageRoute(
                 builder: (context) => ServerUrlScreen(
-                    serverUrl: _previousUrl!,
-                    database: _previousDatabase!,
-                    session: widget.session
+                  serverUrl: _previousUrl!,
+                  database: _previousDatabase!,
+                  session: widget.session,
                 ),
               ),
             );
             if (context.mounted) {
-              showModuleMissingDialog(context);
+              if (access == AccessCheckStatus.noInventoryAccess) {
+                showInventoryAccessDialog(context);
+              } else {
+                showModuleMissingDialog(context);
+              }
             }
             return;
           }
@@ -279,15 +359,10 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
             PageRouteBuilder(
               pageBuilder: (context, animation, secondaryAnimation) =>
                   const Dashboard(),
-              transitionDuration: motionProvider.reduceMotion
-                  ? Duration.zero
-                  : const Duration(milliseconds: 300),
-              reverseTransitionDuration: motionProvider.reduceMotion
-                  ? Duration.zero
-                  : const Duration(milliseconds: 300),
+              transitionDuration: const Duration(milliseconds: 300),
+              reverseTransitionDuration: const Duration(milliseconds: 300),
               transitionsBuilder:
                   (context, animation, secondaryAnimation, child) {
-                    if (motionProvider.reduceMotion) return child;
                     return FadeTransition(opacity: animation, child: child);
                   },
             ),
@@ -296,10 +371,7 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
         }
       }
     } catch (e) {
-      final errorStr = e.toString().toLowerCase();
-      if (errorStr.contains('two factor') ||
-          errorStr.contains('2fa') ||
-          errorStr.contains('null')) {
+      if (e is TwoFactorRequiredException) {
         if (context.mounted) {
           Navigator.push(
             context,
@@ -316,10 +388,117 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
         }
         return;
       }
+      if (e is DatabaseExpiredException) {
+        // Returned to the database screen, where choosing another database is
+        // the only useful next step.
+        if (mounted) {
+          Navigator.of(context).pop(DatabaseExpiredException.message);
+        }
+        return;
+      }
       if (mounted) setState(() => _errorMessage = _mapError(e));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  /// Displays a blocking dialog when the account is a portal user.
+  void showPortalUserDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        titlePadding: const EdgeInsets.fromLTRB(24, 32, 24, 0),
+        contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+        title: Row(
+          children: [
+            const HugeIcon(
+              icon: HugeIcons.strokeRoundedUserBlock01,
+              color: AppStyle.primaryColor,
+              size: 24,
+            ),
+            const SizedBox(width: 12),
+            Text(
+              'Access Restricted',
+              style: GoogleFonts.manrope(
+                fontWeight: FontWeight.bold,
+                fontSize: 20,
+                color: Colors.black,
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Your account is a portal user and does not have access to this delivery app. Please contact your administrator to grant the necessary permissions.',
+          style: GoogleFonts.manrope(
+            fontSize: 15,
+            color: Colors.black87,
+            height: 1.5,
+          ),
+        ),
+        actions: [
+          MoboButton.primary(
+            label: 'Back to Add Account',
+            borderRadius: 14,
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void showInventoryAccessDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        titlePadding: const EdgeInsets.fromLTRB(24, 32, 24, 0),
+        contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+        title: Row(
+          children: [
+            const HugeIcon(
+              icon: HugeIcons.strokeRoundedUserBlock01,
+              color: AppStyle.primaryColor,
+              size: 24,
+            ),
+            const SizedBox(width: 12),
+            Text(
+              'No Inventory Access',
+              style: GoogleFonts.manrope(
+                fontWeight: FontWeight.bold,
+                fontSize: 20,
+                color: Colors.black,
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'This account does not have access to the Inventory app. '
+          'Ask your administrator to grant at least the "Inventory: User" '
+          'access right, then try again.',
+          style: GoogleFonts.manrope(
+            fontSize: 15,
+            color: Colors.black87,
+            height: 1.5,
+          ),
+        ),
+        actions: [
+          MoboButton.primary(
+            label: 'OK',
+            borderRadius: 14,
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+        ],
+      ),
+    );
   }
 
   /// Displays a blocking dialog when required modules are missing.
@@ -334,7 +513,7 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
       barrierDismissible: false,
       builder: (context) => AlertDialog(
         backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         titlePadding: const EdgeInsets.fromLTRB(24, 32, 24, 0),
         contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
@@ -366,29 +545,12 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
           ),
         ),
         actions: [
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppStyle.primaryColor,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                elevation: 0,
-              ),
-              onPressed: () {
-                Navigator.of(context).pop();
-              },
-              child: Text(
-                'Back to Add Account',
-                style: GoogleFonts.manrope(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 15,
-                ),
-              ),
-            ),
+          MoboButton.primary(
+            label: 'Back to Add Account',
+            borderRadius: 14,
+            onPressed: () {
+              Navigator.of(context).pop();
+            },
           ),
         ],
       ),
@@ -424,20 +586,29 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
     } else if (errorStr.contains('database') &&
         errorStr.contains('not found')) {
       return 'Selected database is not available. Please choose a different database.';
+    } else if (errorStr.contains('failed host lookup') ||
+        errorStr.contains('nodename nor servname') ||
+        errorStr.contains('no address associated')) {
+      // Checked before the generic socket branch below. A DNS failure is a
+      // SocketException, so it matched "socket" first and told the user to
+      // check an internet connection that was working perfectly well — the
+      // address is simply wrong.
+      return 'Server not found. Please check the server address for typos.';
+    } else if (errorStr.contains('connection refused')) {
+      return 'Server is not responding. Please verify the server address and '
+          'port, and that Odoo is running.';
     } else if (errorStr.contains('network') || errorStr.contains('socket')) {
       return 'Network connection failed. Please check your internet connection.';
     } else if (errorStr.contains('timeout')) {
       return 'Connection timed out. The server may be slow or unreachable.';
     } else if (errorStr.contains('unauthorized') || errorStr.contains('403')) {
       return 'Access denied. Your account may not have permission to access this database.';
-    } else if (errorStr.contains('server') || errorStr.contains('500')) {
-      return 'Server error occurred. Please try again later or contact your administrator.';
     } else if (errorStr.contains('ssl') || errorStr.contains('certificate')) {
       return 'SSL connection failed. Try using HTTP instead of HTTPS.';
-    } else if (errorStr.contains('connection refused')) {
-      return 'Server is not responding. Please verify the server URL and try again.';
+    } else if (errorStr.contains('server') || errorStr.contains('500')) {
+      return 'Server error: ${briefOdooMessage(error)}';
     } else {
-      return 'Login failed. Please check your credentials and server settings.';
+      return 'Login failed: ${briefOdooMessage(error)}';
     }
   }
 
@@ -461,7 +632,7 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
               decoration: BoxDecoration(
                 color: isDark ? Colors.grey[950] : Colors.grey[50],
                 image: DecorationImage(
-                  image: const AssetImage("assets/background.png"),
+                  image: const AssetImage("assets/images/background.png"),
                   fit: BoxFit.cover,
                   colorFilter: ColorFilter.mode(
                     isDark
@@ -471,184 +642,153 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
                   ),
                 ),
               ),
-              child: SafeArea(
-                child: Column(
-                  children: [
-                    Stack(
-                      children: [
-                        Positioned(
-                          top: 0,
-                          left: 0,
-                          child: SafeArea(
-                            bottom: false,
-                            child: Material(
-                              color: Colors.transparent,
-                              child: InkWell(
-                                onTap: _isLoading
-                                    ? null
-                                    : () => Navigator.of(context).pop(),
-                                borderRadius: BorderRadius.circular(32),
-                                child: Container(
-                                  height: 64,
-                                  width: 64,
-                                  alignment: Alignment.center,
-                                  child: Icon(
-                                    HugeIcons.strokeRoundedArrowLeft01,
-                                    color: _isLoading
-                                        ? Colors.white54
-                                        : Colors.white,
-                                    size: 24,
+            ),
+          ),
+          SafeArea(
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 40, bottom: 8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Image.asset(
+                        'assets/icons/delivery-icon.png',
+                        fit: BoxFit.fitWidth,
+                        height: 30,
+                        width: 30,
+                        errorBuilder: (context, error, stackTrace) {
+                          return const Icon(
+                            HugeIcons.strokeRoundedShippingTruck02,
+                            color: Color(0xFFC03355),
+                            size: 20,
+                          );
+                        },
+                      ),
+                      const SizedBox(width: 10),
+                      const Text(
+                        'mobo delivery',
+                        style: TextStyle(
+                          fontFamily: 'Yaro',
+                          fontWeight: FontWeight.w400,
+                          color: Colors.white,
+                          fontSize: 24,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 48.0,
+                        vertical: 24.0,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: constraints.maxHeight - 48,
+                        ),
+                        child: Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Align(
+                                alignment: Alignment.center,
+                                child: Text(
+                                  "Add Account",
+                                  style: GoogleFonts.manrope(
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                    fontSize: 25,
                                   ),
                                 ),
                               ),
-                            ),
-                          ),
-                        ),
-
-                        SafeArea(
-                          child: Padding(
-                            padding: const EdgeInsets.only(top: 40),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Image.asset(
-                                  'assets/delivery-icon.png',
-                                  fit: BoxFit.fitWidth,
-                                  height: 30,
-                                  width: 30,
-                                  errorBuilder: (context, error, stackTrace) {
-                                    return const Icon(
-                                      Icons.delivery_dining,
-                                      color: Color(0xFFC03355),
-                                      size: 20,
-                                    );
-                                  },
+                              const SizedBox(height: 6),
+                              Text(
+                                'Enter your credentials to continue',
+                                style: GoogleFonts.manrope(
+                                  color: Colors.white70,
+                                  fontSize: 14,
                                 ),
-                                const SizedBox(width: 10),
-                                const Text(
-                                  'mobo delivery',
-                                  style: TextStyle(
-                                    fontFamily: 'Yaro',
-                                    fontWeight: FontWeight.w400,
-                                    color: Colors.white,
-                                    fontSize: 24,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: SafeArea(
-              child: Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 24.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      const SizedBox(height: 20),
-                      const SizedBox(height: 45),
-                      Align(
-                        alignment: Alignment.center,
-                        child: Text(
-                          "Add Account",
-                          style: GoogleFonts.montserrat(
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                            fontSize: 25,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Enter your credentials to continue',
-                        style: GoogleFonts.manrope(
-                          color: Colors.white70,
-                          fontSize: 14,
-                        ),
-                      ),
-                      const SizedBox(height: 30),
-                      Form(
-                        key: _formKey,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _buildInputField(
-                              controller: _usernameController,
-                              label: "Username",
-                              icon: HugeIcons.strokeRoundedUser03,
-                            ),
-                            const SizedBox(height: 20),
-                            _buildInputField(
-                              controller: _passwordController,
-                              label: "Password",
-                              obscure: true,
-                              isPasswordField: true,
-                              icon: HugeIcons.strokeRoundedSquareLockPassword,
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (_errorMessage != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8.0),
-                          child: Text(
-                            _errorMessage!,
-                            style: const TextStyle(color: Colors.white),
-                          ),
-                        ),
-                      const SizedBox(height: 30),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 48,
-                        child: ElevatedButton(
-                          onPressed: _isLoading ? null : _addAccount,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.black,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            elevation: 0,
-                          ),
-                          child: _isLoading
-                              ? Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
+                              ),
+                              const SizedBox(height: 30),
+                              Form(
+                                key: _formKey,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(
-                                      'Adding',
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: Colors.white,
-                                      ),
+                                    _buildInputField(
+                                      controller: _usernameController,
+                                      label: "Username",
+                                      icon: HugeIcons.strokeRoundedUser03,
                                     ),
-                                    const SizedBox(width: 12),
-                                    LoadingAnimationWidget.staggeredDotsWave(
-                                      color: Colors.white,
-                                      size: 28,
+                                    const SizedBox(height: 20),
+                                    _buildInputField(
+                                      controller: _passwordController,
+                                      label: "Password",
+                                      obscure: true,
+                                      isPasswordField: true,
+                                      icon: HugeIcons
+                                          .strokeRoundedSquareLockPassword,
                                     ),
                                   ],
-                                )
-                              : const Text(
-                                  'Add Account',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              if (_errorMessage != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 8.0),
+                                  child: Text(
+                                    _errorMessage!,
+                                    style: const TextStyle(color: Colors.white),
                                   ),
                                 ),
+                              const SizedBox(height: 30),
+                              LoginButton(
+                                text: 'Add Account',
+                                isLoading: _isLoading,
+                                loadingWidget: const LoadingWidget(
+                                  color: Colors.white,
+                                  size: 26,
+                                  variant: LoadingVariant.staggeredDots,
+                                ),
+                                onPressed: _isLoading ? null : _addAccount,
+                              ),
+                              const SizedBox(height: 16),
+                            ],
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 16),
-                    ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Last in the Stack so it paints above the scrolling form.
+          // Placed earlier, it was covered by the SingleChildScrollView,
+          // which swallowed every tap — visible, but impossible to press.
+          Positioned(
+            top: 0,
+            left: 0,
+            child: SafeArea(
+              bottom: false,
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: () => Navigator.of(context).pop(),
+                  borderRadius: BorderRadius.circular(32),
+                  child: Container(
+                    height: 64,
+                    width: 64,
+                    alignment: Alignment.center,
+                    child: Icon(
+                      HugeIcons.strokeRoundedArrowLeft01,
+                      color: _isLoading ? Colors.white54 : Colors.white,
+                      size: 24,
+                    ),
                   ),
                 ),
               ),
@@ -681,6 +821,7 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
   }) {
     return TextFormField(
       controller: controller,
+      cursorColor: Colors.black,
       obscureText: isPasswordField ? !_isPasswordVisible : obscure,
       validator: (value) {
         if (value == null || value.isEmpty) return '$label is required';
@@ -698,7 +839,9 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
         suffixIcon: isPasswordField
             ? IconButton(
                 icon: Icon(
-                  _isPasswordVisible ? Icons.visibility : Icons.visibility_off,
+                  _isPasswordVisible
+                      ? HugeIcons.strokeRoundedView
+                      : HugeIcons.strokeRoundedViewOff,
                   color: _isPasswordVisible ? Colors.black26 : Colors.black54,
                 ),
                 onPressed: () =>

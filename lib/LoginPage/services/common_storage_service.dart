@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../models/session_model.dart';
+import '../../shared/utils/server_url_utils.dart';
 
 /// Service class to handle persistent storage of user session,
 /// login state, profiles, accounts, and app-specific tokens using SharedPreferences.
@@ -20,10 +22,21 @@ class CommonStorageService {
     await prefs.setString('userLang', session.userLang ?? '');
     await prefs.setInt('partnerId', session.partnerId ?? 0);
     await prefs.setString('userTimezone', session.userTimezone ?? '');
-    await prefs.setInt('companyId', session.companyId ?? 1);
+    if (session.companyId != null) {
+      await prefs.setInt('companyId', session.companyId!);
+    } else {
+      await prefs.remove('companyId');
+    }
     await prefs.setString('company_name', session.companyName ?? '');
     await prefs.setBool('isSystem', session.isSystem);
     await prefs.setInt('version', session.version ?? 0);
+
+    if (session.allowedCompanyIds.isNotEmpty) {
+      await prefs.setStringList(
+        'allowed_company_ids',
+        session.allowedCompanyIds.map((id) => id.toString()).toList(),
+      );
+    }
   }
 
   /// Saves the login state and associated database/url info.
@@ -59,7 +72,8 @@ class CommonStorageService {
       'userLogin': prefs.getString('userLogin') ?? '',
       'userName': prefs.getString('userName') ?? '',
       'allowedCompanies': prefs.getStringList('allowedCompanies') ?? [],
-      'mapToken': prefs.getString('mapToken') ?? '',
+      'mapToken':
+          await const FlutterSecureStorage().read(key: 'mapToken') ?? '',
     };
   }
 
@@ -67,12 +81,13 @@ class CommonStorageService {
   Future<void> clearSession() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.clear();
+    await const FlutterSecureStorage().delete(key: 'mapToken');
   }
 
   /// Saves a map token string to local storage.
   Future<void> saveMapToken(String token) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('mapToken', token);
+    const storage = FlutterSecureStorage();
+    await storage.write(key: 'mapToken', value: token);
   }
 
   /// Parses a list of JSON strings representing companies into [Company] objects.
@@ -104,15 +119,21 @@ class CommonStorageService {
 
   /// Saves a single account to the list of logged-in accounts.
   ///
-  /// Ensures uniqueness by `userLogin` and sets a default empty image if missing.
+  /// Shares the `loggedInAccounts` store with [DashboardStorageService], so it
+  /// has to agree with it on what makes two entries the same account —
+  /// otherwise a login through one path leaves the other path's entry behind
+  /// as a duplicate.
   Future<void> saveAccount(Map<String, dynamic> account) async {
     final prefs = await SharedPreferences.getInstance();
     final accounts = await getAccounts();
 
-    accounts.removeWhere((a) =>
-    a['userLogin'] == account['userLogin'] &&
-        a['url'] == account['url'] &&
-        a['database'] == account['database']);
+    account['url'] = normalizeServerUrl(account['url']?.toString());
+    accounts.removeWhere(
+      (a) =>
+          a['userLogin'] == account['userLogin'] &&
+          normalizeServerUrl(a['url']?.toString()) == account['url'] &&
+          a['database'] == account['database'],
+    );
 
     if (!account.containsKey('image')) {
       account['image'] = '';
@@ -141,5 +162,6 @@ class CommonStorageService {
     await prefs.clear();
     await prefs.setStringList('urlHistory', urlHistory);
     await prefs.setBool('hasSeenGetStarted', hasSeenGetStarted);
+    await const FlutterSecureStorage().delete(key: 'mapToken');
   }
 }

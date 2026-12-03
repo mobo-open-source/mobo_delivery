@@ -1,4 +1,5 @@
 import 'package:hive_ce/hive.dart';
+import '../../../../shared/utils/odoo_version.dart';
 
 part 'partner_details.g.dart';
 
@@ -22,11 +23,7 @@ class PartnerDetails extends HiveObject {
   @HiveField(2)
   String? imageBase64;
 
-  PartnerDetails({
-    required this.id,
-    this.address,
-    this.imageBase64,
-  });
+  PartnerDetails({required this.id, this.address, this.imageBase64});
 
   /// Creates a `PartnerDetails` instance from JSON (usually from service layer)
   ///
@@ -40,7 +37,7 @@ class PartnerDetails extends HiveObject {
     return PartnerDetails(
       id: json['id'] ?? 0,
       address: json['address'],
-      imageBase64: json['image_1920'],
+      imageBase64: odooBinaryContent(json['image_1920']),
     );
   }
 
@@ -51,10 +48,6 @@ class PartnerDetails extends HiveObject {
   /// • Preparing data for UI display or debugging
   /// • Potentially sending back to other services
   Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'address': address,
-      'image_1920': imageBase64,
-    };
+    return {'id': id, 'address': address, 'image_1920': imageBase64};
   }
 }

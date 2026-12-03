@@ -9,7 +9,13 @@ abstract class ReturnManagementEvent extends Equatable {
 }
 
 /// Initialize screen & load initial data
-class InitializeReturnManagement extends ReturnManagementEvent {}
+class InitializeReturnManagement extends ReturnManagementEvent {
+  final bool forceRefresh;
+  const InitializeReturnManagement({this.forceRefresh = false});
+
+  @override
+  List<Object?> get props => [forceRefresh];
+}
 
 /// Fetch paginated return-eligible pickings
 class FetchStockPickings extends ReturnManagementEvent {
@@ -19,14 +25,15 @@ class FetchStockPickings extends ReturnManagementEvent {
   final String? groupBy;
 
   const FetchStockPickings(
-      this.currentPage, {
-        this.searchText,
-        this.filters,
-        this.groupBy,
-      });
+    this.currentPage, {
+    this.searchText,
+    this.filters,
+    this.groupBy,
+  });
 
   @override
-  List<Object?> get props => [currentPage, searchText, filters, groupBy];}
+  List<Object?> get props => [currentPage, searchText, filters, groupBy];
+}
 
 /// Apply search query (triggers fetch)
 class SearchPickings extends ReturnManagementEvent {
@@ -36,17 +43,6 @@ class SearchPickings extends ReturnManagementEvent {
 
   @override
   List<Object?> get props => [query];
-}
-
-/// Create new return picking from move lines
-class CreateReturn extends ReturnManagementEvent {
-  final int pickingId;
-  final List<List<Object>> returnLines;
-
-  const CreateReturn(this.pickingId, this.returnLines);
-
-  @override
-  List<Object?> get props => [pickingId, returnLines];
 }
 
 /// Temporarily highlight a picking in UI

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../NavBars/Pickings/PickingFormPage/services/hive_service.dart';
 import '../NavBars/Pickings/PickingListPage/models/picking_model.dart';
 import '../core/company/session/company_session_manager.dart';
+import '../shared/utils/odoo_version.dart';
 
 /// Service that syncs stock picking list data from Odoo to local Hive storage
 /// for offline access in the picking list screen.
@@ -56,10 +57,7 @@ class pickingListToOffline {
       await CompanySessionManager.callKwWithCompany({
         'model': 'stock.warehouse',
         'method': 'search_read',
-        'args': [
-          [
-          ],
-        ],
+        'args': [[]],
         'kwargs': {
           'fields': ['id', 'name'],
         },
@@ -92,7 +90,6 @@ class pickingListToOffline {
         domain.add(['date_deadline', '<=', dateStrEnd]);
       }
 
-      // Fields to fetch from stock.picking
       List<String> pickingFields = [
         'id',
         'name',
@@ -115,7 +112,6 @@ class pickingListToOffline {
         pickingFields.addAll(['group_id']);
       }
 
-      // Get total count (useful for pagination UI later)
       final pickingCount = await CompanySessionManager.callKwWithCompany({
         'model': 'stock.picking',
         'method': 'search_count',
@@ -125,7 +121,6 @@ class pickingListToOffline {
 
       await _hiveService.saveTotalCount(pickingCount);
 
-      // Fetch pickings
       final pickingItems = await CompanySessionManager.callKwWithCompany({
         'model': 'stock.picking',
         'method': 'search_read',
@@ -137,7 +132,6 @@ class pickingListToOffline {
           (pickingItems as List?)?.map((picking) => picking['id']).toList() ??
           [];
 
-      // Fetch related stock moves
       final moveItems = await CompanySessionManager.callKwWithCompany({
         'model': 'stock.move',
         'method': 'search_read',
@@ -151,14 +145,13 @@ class pickingListToOffline {
             'id',
             'product_id',
             'product_uom_qty',
-            'product_uom',
+            stockMoveUomField(version),
             'picking_id',
             'state',
           ],
         },
       });
 
-      // Fetch picking types (for warehouse mapping)
       final pickingTypeIds = pickingItems
           ?.map(
             (item) =>
@@ -200,7 +193,6 @@ class pickingListToOffline {
         });
       }
 
-      // Enrich and group pickings
       for (var picking in pickingItems ?? []) {
         int pickingId = picking['id'];
         int pickingTypeId = picking['picking_type_id'][0];
@@ -215,7 +207,12 @@ class pickingListToOffline {
 
           _allPickingsByLocation.putIfAbsent(warehouseName, () => []).add({
             'id': pickingId.toString(),
-            'scheduled_date': picking['scheduled_date'],
+            'scheduled_date':
+                picking['scheduled_date'] is String &&
+                    (picking['scheduled_date'] as String).isNotEmpty &&
+                    picking['scheduled_date'] != 'false'
+                ? picking['scheduled_date']
+                : '',
             'date_deadline': (picking['date_deadline'] is String)
                 ? picking['date_deadline']
                 : '',
@@ -235,7 +232,12 @@ class pickingListToOffline {
                 : '0',
             'products_availability':
                 picking['products_availability']?.toString() ?? '',
-            'origin': picking['origin']?.toString() ?? '',
+            'origin':
+                picking['origin'] is String &&
+                    (picking['origin'] as String).isNotEmpty &&
+                    picking['origin'] != 'false'
+                ? picking['origin']
+                : '',
             'return_count': picking['return_count']?.toString() ?? '',
             'show_check_availability':
                 picking['show_check_availability']?.toString() ?? '',
@@ -270,8 +272,7 @@ class pickingListToOffline {
         }
       }
       await storePickingsToHive();
-    } catch (e) {
-    }
+    } catch (e) {}
   }
 
   /// Stores enriched picking data into Hive box 'pickings'

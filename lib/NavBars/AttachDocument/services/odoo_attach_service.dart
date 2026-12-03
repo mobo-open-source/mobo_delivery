@@ -1,4 +1,11 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../../../core/company/session/company_session_manager.dart';
+import '../../../shared/utils/odoo_version.dart';
 
 /// Service layer responsible for all Odoo RPC interactions related to attaching documents
 /// to stock pickings (transfers, receipts, deliveries, etc.).
@@ -25,17 +32,37 @@ class OdooAttachService {
     if (session == null) throw Exception("No active session");
   }
 
-  /// Returns the total count of stock pickings matching the given search text and filters.
-  ///
-  /// Used for:
-  ///   - Pagination UI (showing total pages/items)
-  ///   - Displaying "X results found"
-  ///
-  /// Builds domain dynamically based on search and selected filters.
-  /// Throws on network/auth failure.
+  Future<bool> checkNetworkConnectivity() async {
+    try {
+      final connectivityResult = await Connectivity().checkConnectivity();
+      if (!connectivityResult.any((r) => r != ConnectivityResult.none)) {
+        return false;
+      }
+      final prefs = await SharedPreferences.getInstance();
+      final rawUrl = (prefs.getString('url') ?? '').trim();
+      final withScheme = rawUrl.isEmpty
+          ? ''
+          : (rawUrl.startsWith('http://') || rawUrl.startsWith('https://'))
+          ? rawUrl
+          : 'https://$rawUrl';
+      final parsedHost = withScheme.isEmpty ? '' : Uri.parse(withScheme).host;
+      final host = parsedHost.isNotEmpty ? parsedHost : 'example.com';
+      final result = await InternetAddress.lookup(
+        host,
+      ).timeout(const Duration(seconds: 3));
+      return result.isNotEmpty && result.first.rawAddress.isNotEmpty;
+    } on SocketException {
+      return false;
+    } on TimeoutException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<int> StockCount({String? searchText, List<String>? filters}) async {
     try {
-      List<List<dynamic>> domain = [];
+      List<dynamic> domain = [];
 
       if (searchText != null && searchText.isNotEmpty) {
         domain.add(['name', 'ilike', searchText]);
@@ -69,8 +96,8 @@ class OdooAttachService {
   ///   - etc.
   ///
   /// Returns a flat list of domain clauses that can be combined with AND/OR.
-  List<List<dynamic>> buildFilterDomain(List<String> filters, int uid) {
-    final List<List<dynamic>> domain = [];
+  List<dynamic> buildFilterDomain(List<String> filters, int uid) {
+    final List<dynamic> domain = [];
 
     for (final filter in filters) {
       switch (filter) {
@@ -122,38 +149,41 @@ class OdooAttachService {
           break;
 
         case 'late':
-          final now = DateTime.now().toIso8601String();
+          final now = DateTime.now()
+              .toUtc()
+              .toString()
+              .replaceFirst('Z', '')
+              .trim();
           domain.addAll([
+            '&',
             [
               'state',
               'in',
               ['assigned', 'waiting', 'confirmed'],
             ],
-            [
-              '|',
-              '|',
-              ['has_deadline_issue', '=', true],
-              ['date_deadline', '<', now],
-              ['scheduled_date', '<', now],
-            ],
+            '|',
+            '|',
+            ['has_deadline_issue', '=', true],
+            ['date_deadline', '<', now],
+            ['scheduled_date', '<', now],
           ]);
           break;
 
         case 'planning_issue':
-          final now = DateTime.now().toIso8601String();
+          final now = DateTime.now()
+              .toUtc()
+              .toString()
+              .replaceFirst('Z', '')
+              .trim();
           domain.addAll([
+            '|',
+            ['delay_alert_date', '!=', false],
+            '&',
+            ['scheduled_date', '<', now],
             [
-              '|',
-              ['delay_alert_date', '!=', false],
-              [
-                '&',
-                ['scheduled_date', '<', now],
-                [
-                  'state',
-                  'in',
-                  ['assigned', 'waiting', 'confirmed'],
-                ],
-              ],
+              'state',
+              'in',
+              ['assigned', 'waiting', 'confirmed'],
             ],
           ]);
           break;
@@ -237,6 +267,65 @@ class OdooAttachService {
     }
   }
 
+  /// Fetches the metadata of all attachments already linked to a picking.
+  ///
+  /// Queries `ir.attachment` for records with `res_model = 'stock.picking'` and
+  /// `res_id = pickingId`. The heavy `datas` (file content) is intentionally
+  /// NOT fetched here — only lightweight metadata for the list. Use
+  /// [downloadAttachmentBytes] to fetch a single file's content on demand.
+  ///
+  /// Returns newest-first. Returns an empty list on failure.
+  Future<List<Map<String, dynamic>>> fetchPickingAttachments(
+    int pickingId,
+  ) async {
+    try {
+      final attachments = await CompanySessionManager.callKwWithCompany({
+        'model': 'ir.attachment',
+        'method': 'search_read',
+        'args': [
+          [
+            ['res_model', '=', 'stock.picking'],
+            ['res_id', '=', pickingId],
+          ],
+        ],
+        'kwargs': {
+          'fields': ['id', 'name', 'mimetype', 'file_size', 'create_date'],
+          'order': 'create_date desc',
+        },
+      });
+      return List<Map<String, dynamic>>.from(attachments ?? []);
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /// Downloads a single attachment's content as base64.
+  ///
+  /// Returns the base64 string, or null if unavailable / on failure. Callers
+  /// decode it to bytes for in-app preview or save it to a temp file.
+  Future<String?> downloadAttachmentBytes(int attachmentId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final field = attachmentDataField(prefs.getInt('version') ?? 0);
+      final result = await CompanySessionManager.callKwWithCompany({
+        'model': 'ir.attachment',
+        'method': 'read',
+        'args': [
+          [attachmentId],
+          [field],
+        ],
+        'kwargs': {},
+      });
+      if (result is List && result.isNotEmpty) {
+        final row = result.first as Map<String, dynamic>;
+        return odooBinaryContent(row[field]);
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   /// Uploads a file (signature/image/PDF/etc.) as an attachment to a specific stock picking.
   ///
   /// Creates an `ir.attachment` record linked to `stock.picking` via `res_model` and `res_id`.
@@ -250,6 +339,8 @@ class OdooAttachService {
     String fileName,
   ) async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      final field = attachmentDataField(prefs.getInt('version') ?? 0);
       final attachmentId = await CompanySessionManager.callKwWithCompany({
         'model': 'ir.attachment',
         'method': 'create',
@@ -258,7 +349,7 @@ class OdooAttachService {
             'name': fileName,
             'res_model': 'stock.picking',
             'res_id': pickingId,
-            'datas': base64Data,
+            field: base64Data,
             'type': 'binary',
             'mimetype': mimeType,
           },
@@ -266,6 +357,25 @@ class OdooAttachService {
         'kwargs': {},
       });
       return attachmentId != null;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Permanently deletes an `ir.attachment` record by its ID.
+  ///
+  /// Returns `true` on success, `false` on failure.
+  Future<bool> deleteAttachment(int attachmentId) async {
+    try {
+      await CompanySessionManager.callKwWithCompany({
+        'model': 'ir.attachment',
+        'method': 'unlink',
+        'args': [
+          [attachmentId],
+        ],
+        'kwargs': {},
+      });
+      return true;
     } catch (e) {
       return false;
     }

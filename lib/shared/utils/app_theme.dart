@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+import '../theme/mobo_home_theme.dart';
+
 /// Extension to adjust color brightness using HSL color space.
 ///
 /// Allows increasing or decreasing lightness of a color safely
@@ -27,7 +29,6 @@ extension ColorBrightness on Color {
 /// • Dark theme configuration
 /// • Common component theming (AppBar, Buttons, Inputs)
 class AppTheme {
-
   /// Main brand color used across the app.
   static const Color primaryColor = Color(0xFFC03355);
 
@@ -35,12 +36,6 @@ class AppTheme {
   static const Color secondaryColor = Color(0xFFffffff);
 
   /// Light mode theme configuration.
-  ///
-  /// Includes:
-  /// • Manrope font
-  /// • Seed-based color scheme
-  /// • Light scaffold background
-  /// • Styled AppBar, Buttons and Inputs
   static ThemeData lightTheme = ThemeData(
     brightness: Brightness.light,
     primaryColor: primaryColor,
@@ -50,9 +45,23 @@ class AppTheme {
       brightness: Brightness.light,
       primary: primaryColor,
       secondary: secondaryColor,
+
+      surfaceTint: Colors.transparent,
+
+      surface: Colors.white,
     ),
-    scaffoldBackgroundColor: const Color(0xFFF5F7FA),
+    scaffoldBackgroundColor: Colors.grey[50],
+
+    bottomSheetTheme: const BottomSheetThemeData(
+      surfaceTintColor: Colors.transparent,
+      backgroundColor: Colors.white,
+    ),
+    dialogTheme: const DialogThemeData(
+      surfaceTintColor: Colors.transparent,
+      backgroundColor: Colors.white,
+    ),
     appBarTheme: const AppBarTheme(
+      centerTitle: false,
       backgroundColor: primaryColor,
       foregroundColor: Colors.white,
       elevation: 0,
@@ -63,23 +72,25 @@ class AppTheme {
         foregroundColor: Colors.white,
       ),
     ),
+    chipTheme: ChipThemeData(
+      selectedColor: primaryColor,
+      checkmarkColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      pressElevation: 0,
+      shadowColor: Colors.transparent,
+    ),
     inputDecorationTheme: InputDecorationTheme(
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-      ),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
         borderSide: const BorderSide(color: primaryColor, width: 2),
       ),
     ),
+    extensions: <ThemeExtension<dynamic>>[MoboHomeTheme.light],
   );
 
   /// Dark mode theme configuration.
-  ///
-  /// Optimized for low-light UI with:
-  /// • Dark scaffold background
-  /// • Same brand color identity
-  /// • Consistent component styling
   static ThemeData darkTheme = ThemeData(
     brightness: Brightness.dark,
     primaryColor: primaryColor,
@@ -89,9 +100,21 @@ class AppTheme {
       brightness: Brightness.dark,
       primary: primaryColor,
       secondary: secondaryColor,
+
+      surfaceTint: Colors.transparent,
+      surface: const Color(0xFF2C2C2C),
     ),
     scaffoldBackgroundColor: const Color(0xFF181A20),
+    bottomSheetTheme: const BottomSheetThemeData(
+      surfaceTintColor: Colors.transparent,
+      backgroundColor: Color(0xFF2C2C2C),
+    ),
+    dialogTheme: const DialogThemeData(
+      surfaceTintColor: Colors.transparent,
+      backgroundColor: Color(0xFF2C2C2C),
+    ),
     appBarTheme: const AppBarTheme(
+      centerTitle: false,
       backgroundColor: primaryColor,
       foregroundColor: Colors.white,
       elevation: 0,
@@ -102,14 +125,21 @@ class AppTheme {
         foregroundColor: Colors.white,
       ),
     ),
+    chipTheme: ChipThemeData(
+      selectedColor: primaryColor,
+      checkmarkColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      pressElevation: 0,
+      shadowColor: Colors.transparent,
+    ),
     inputDecorationTheme: InputDecorationTheme(
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-      ),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
         borderSide: const BorderSide(color: primaryColor, width: 2),
       ),
     ),
+    extensions: <ThemeExtension<dynamic>>[MoboHomeTheme.dark],
   );
 }

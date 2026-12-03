@@ -7,85 +7,100 @@
 ![Odoo](https://img.shields.io/badge/Odoo-14--19-875A7B.svg?style=for-the-badge&logo=odoo&logoColor=white)
 ![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg?style=for-the-badge)
 
-**Mobo Delivery** is a powerful, offline-first mobile application built with Flutter that transforms
-how delivery teams interact with Odoo. Designed specifically for drivers, warehouse staff, and
-logistics coordinators, it brings real-time route planning, live navigation, digital signatures,
-document attachments, and robust offline synchronization directly to your phone — even in areas with
-poor connectivity.
+**Mobo Delivery** is a mobile app built with Flutter that brings Odoo deliveries to drivers,
+warehouse staff and logistics coordinators. It plans multi-stop routes from your Odoo pickings,
+lets you process deliveries with lots and serial numbers, capture signatures and attach proof of
+delivery, and keeps working when the connection drops.
 
 ## Key Features
 
-### Real-Time Route Planning & Navigation
+### Home
 
-- **Optimized Multi-Stop Routes** — Automatically build delivery routes from selected Odoo pickings
-- **Live GPS Tracking** — Custom blue-dot marker with bearing (gyroscope-assisted rotation)
-- **Google Maps Integration** — Driving, biking, walking modes + leg-by-leg remaining distance/time
-- **Off-Route Detection & Alerts** — Visual + audio feedback when deviating from route
-- **Add Stops On-the-Fly** — Extend routes during delivery
+- **At-a-glance dashboard** — Delivery counts, quick actions and the pickings that need attention
+
+### Pickings
+
+- **Picking Management** — View and process deliveries and receipts
+- **Lots & Serial Numbers** — Change the lot or serial on a delivery line, split quantities, add
+  or remove lines, the same way as Odoo's Detailed Operations
+- **Validate with Backorders** — Odoo's own backorder flow when less than the demand is picked
+- **Search, Filter & Group** — Filter by status, scheduled date and deadline; group lists and
+  collapse groups
+- **Create Pickings** — Create new transfers directly from the app
+
+### Route Planning & Navigation
+
+- **Multi-Stop Routes** — Build a route from the open deliveries you select in Odoo
+- **Live GPS Tracking** — Location marker with heading (gyroscope-assisted rotation)
+- **Driving, Cycling & Walking** — Route and remaining distance/time for each mode
+- **Route Alerts** — Visual and audio feedback while navigating
+- **Add Stops On-the-Fly** — Extend a route during delivery
+- **Open in Maps** — Hand the route over to Google Maps or another maps app on the device
+
+### Returns
+
+- **Return Management** — Return delivered products, with the quantity still returnable shown
+  and over-returns refused
 
 ### Delivery Proof & Documentation
 
-- **Digital Signature Capture** — Draw or upload signatures directly in-app
-- **Attach Documents** — Upload photos, PDFs, delivery notes, PODs (proof of delivery)
-- **Picking Notes** — Add internal remarks visible to warehouse & accounts teams
+- **Digital Signature Capture** — Draw or upload a signature in the app
+- **Attach Documents** — Upload photos, PDFs and proof of delivery, and preview images and PDFs
+  in the app
 
-### Offline-First Logistics
+### Works Offline
 
-- **Full Offline Support** — Create, update, validate, cancel deliveries without internet
-- **Smart Sync Queue** — Pending validations, cancellations, updates, new deliveries, product
-  changes
-- **Offline Status Dashboard** — Clear overview of queued actions + one-tap sync when online
-
-### Inventory & Picking Integration
-
-- **Picking Management** — View, edit notes, attach documents to transfers/receipts/deliveries
-- **Status Filtering & Grouping** — To Do, My Transfers, Late, Backorders, Warnings + more
-- **Real-Time Stock Moves** — Track movement history even offline
+- **Offline Mode** — Keep working with cached pickings when the server can't be reached, with a
+  clear offline banner
+- **Sync Center** — Changes made offline are queued and synced when the connection returns
 
 ### Security & Usability
 
-- **Biometric Login** — Fingerprint / Face ID for fast, secure access
-- **Multi-Company Switching** — Seamlessly work across different Odoo companies
-- **Dark Mode & Motion Reduction** — Comfortable usage in low light + accessibility-friendly
-- **Beautiful UI** — Modern cards, Lottie animations, HugeIcons, smooth transitions
+- **App Lock** — Fingerprint / Face ID or device passcode
+- **Two-Factor Login** — Supports Odoo accounts with two-factor authentication
+- **Multi-Company & Multi-Account** — Switch Odoo companies and accounts without logging out
+- **Dark Mode** — Comfortable to use in low light
+- **Polished UI** — Lottie animations, HugeIcons, shimmer loading and smooth transitions
 
 ## Screenshots
 
 <div>
-  <img src="assets/git/picking.png" width="200" height="500" style="margin:8px;" />
-  <img src="assets/git/map.png" width="200" height="500" style="margin:8px;" />
-  <img src="assets/git/return.png" width="200" height="500" style="margin:8px;" />
-  <img src="assets/git/offline.png" width="200" height="500" style="margin:8px;" />
+  <img src="assets/images/git/home.png" width="200" height="500" style="margin:8px;" />
+  <img src="assets/images/git/picking_details.png" width="200" height="500" style="margin:8px;" />
+  <img src="assets/images/git/route.png" width="200" height="500" style="margin:8px;" />
+  <img src="assets/images/git/lots.png" width="200" height="500" style="margin:8px;" />
 </div>
 
 ## Technology Stack
 
 - **Frontend**: Flutter (Dart)
-- **State Management** — Provider + BLoC
-- **Offline Storage** — Hive
-- **Maps & Navigation** — google_maps_flutter + Google Directions API
-- **Signature Capture** — signature package
+- **State Management** — BLoC + Provider
+- **Offline Storage** — Hive (hive_ce)
+- **Maps & Navigation** — flutter_map with TomTom map tiles, routing and search
+- **Signature Capture** — signature
 - **File Picking** — file_picker
-- **Backend Integration**: Odoo JSON-RPC
+- **Backend Integration** — Odoo JSON-RPC (odoo_rpc)
 - **Connectivity** — connectivity_plus
 - **Audio Feedback** — audioplayers
-- **UI Polish** — HugeIcons, Lottie, motion reduction support
-- **Authentication**: Local Auth (Biometrics) & Odoo Session Management
+- **Sensors** — sensors_plus
+- **UI** — HugeIcons, Lottie
+- **Authentication** — local_auth (biometrics) and Odoo session management
 
 ## Getting Started
 
 ### Prerequisites
 
-- Flutter SDK (Latest Stable)
+- Flutter SDK (latest stable)
 - Odoo Instance (v14 or higher recommended)
-- Google Maps API key (with Directions & Places enabled)
+- A TomTom API key (map tiles, routing and search) — get one at
+  [developer.tomtom.com](https://developer.tomtom.com)
 - Android Studio or VS Code
 
 ### Installation
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/mobo-suite/mobo_delivery.git
+   git clone https://github.com/mobo-open-source/mobo_delivery.git
    cd mobo_delivery
    ```
 
@@ -94,34 +109,30 @@ poor connectivity.
    flutter pub get
    ```
 
-3. **Generate code (Hive adapters, JSON serialization, etc.)**
+3. **Generate code (Hive adapters, etc.)**
    ```bash
    dart run build_runner build --delete-conflicting-outputs
    ```
 
-4. **Add your Google Maps API key**
-   **Android**  
-   Open `android/app/src/main/AndroidManifest.xml` and add the following inside the `<application>`
-   tag:
+4. **Set up environment files**
 
-   ```xml
-   <meta-data
-       android:name="com.google.android.geo.API_KEY"
-       android:value="YOUR_GOOGLE_MAPS_API_KEY_HERE"/>
-   ```
-   **iOS**
-   Open `ios/Runner/Info.plist` and add these keys:
+   Copy the example files and fill in your values:
 
-    ```xml
-   <key>io.flutter.embedded_views_preview</key>
-   <true/>
-   
-   <key>NSLocationWhenInUseUsageDescription</key>
-   <string>We need your location for live navigation and route planning.</string>
-   
-   <key>com.google.maps.api.key</key>
-   <string>YOUR_GOOGLE_MAPS_API_KEY_HERE</string>
+   ```bash
+   cp .env.example .env
+   cp android/local.properties.example android/local.properties
+   cp android/key.properties.example android/key.properties   # release builds only
    ```
+
+   **`.env`**:
+   ```
+   ENCRYPTION_KEY=your_32_character_secret_key_here
+   TOMTOM_API_KEY=your_tomtom_api_key
+   ```
+
+   `ENCRYPTION_KEY` must be exactly 32 characters. It encrypts the map key that can be saved on
+   the Odoo company from the app. `.env`, `local.properties` and `key.properties` are gitignored
+   and must never be committed.
 
 5. **Run the application**
    ```bash
@@ -130,15 +141,16 @@ poor connectivity.
 
 ## Configuration
 
-1. **Server Connection**: Upon first launch, enter your Odoo server URL and database name.
-2. **Authentication**: Log in using your Odoo credentials. Biometric login can be enabled from
-   settings.
+1. **Server Connection**: On first launch, enter your Odoo server URL and choose the database.
+2. **Authentication**: Log in with your Odoo credentials (two-factor accounts are supported).
+   App Lock can be turned on from Settings.
 
 ## License
 
 See the [LICENSE](LICENSE) file for the main license and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for details on included dependencies and their respective licenses.
 
-##  Maintainers
+## Maintainers
+
 **Team Mobo at Cybrosys Technologies**
 - Email: [cybroplay@gmail.com](mailto:cybroplay@gmail.com)
 - Website: [cybrosys.com](https://www.cybrosys.com)

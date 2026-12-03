@@ -18,27 +18,22 @@ class NotesTab extends StatelessWidget {
   /// Allows two-way binding between the text field and parent state.
   final TextEditingController noteController;
 
-  const NotesTab({
-    Key? key,
-    required this.noteController,
-  }) : super(key: key);
+  const NotesTab({Key? key, required this.noteController}) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            InfoRow(
-              label: "Note",
-              value: null,
-              isEditing: true,
-              controller: noteController,
-            ),
-          ],
-        ),
+    return Padding(
+      padding: const EdgeInsets.all(16.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InfoRow(
+            label: "Note",
+            value: null,
+            isEditing: true,
+            controller: noteController,
+          ),
+        ],
       ),
     );
   }

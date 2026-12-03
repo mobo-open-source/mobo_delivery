@@ -5,12 +5,15 @@ import 'package:dropdown_button2/dropdown_button2.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
-import 'package:loading_animation_widget/loading_animation_widget.dart';
+import '../../../shared/widgets/loaders/loading_widget.dart';
+import '../../../LoginPage/widgets/login_button.dart';
 import 'package:odoo_delivery_app/Dashboard/screens/dashboard/pages/dashboard.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/company/session/company_session_manager.dart';
 import '../../../LoginPage/models/session_model.dart';
 import '../../../LoginPage/services/network_service.dart';
+import '../../../LoginPage/services/odoo_database_discovery.dart';
 import 'credentials_screen.dart';
 
 /// Screen used to collect server URL and database details before authentication.
@@ -72,6 +75,7 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
   @override
   void initState() {
     super.initState();
+    CompanySessionManager.beginAccountFlow();
     _manualDbController.addListener(() {
       setState(() {});
     });
@@ -87,6 +91,7 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
     _urlController.dispose();
     _manualDbController.dispose();
     _debounce?.cancel();
+    CompanySessionManager.endAccountFlow();
     super.dispose();
   }
 
@@ -101,7 +106,6 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
 
     String url = widget.serverUrl.trim();
 
-    // Detect protocol
     if (url.startsWith('http://')) {
       selectedProtocol = 'http://';
       url = url.replaceFirst('http://', '');
@@ -113,7 +117,6 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
     _url = url;
     _urlController.text = url;
 
-    // Fetch DB list
     await _fetchDatabaseList(url);
 
     if (widget.database.isNotEmpty) {
@@ -208,27 +211,25 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
   /// Triggers database list fetch after delay to reduce
   /// unnecessary network requests.
   Future<void> _handleUrlChanged(String value) async {
-    setState(() {
-      _isLoading = true;
-    });
-    final timer = Future.delayed(const Duration(seconds: 2));
     if (_debounce?.isActive ?? false) _debounce!.cancel();
-    _debounce = Timer(const Duration(seconds: 1), () async {
+    _debounce = Timer(const Duration(milliseconds: 700), () async {
       final url = value.trim();
       if (url.isNotEmpty) {
         await _fetchDatabaseList(url);
-        await timer;
-
-        setState(() {
-          _url = value;
-          _isLoading = false;
-        });
+        if (mounted) {
+          setState(() {
+            _url = value;
+          });
+        }
       } else {
-        setState(() {
-          _databases = [];
-          _selectedDatabase = null;
-          _isLoading = false;
-        });
+        if (mounted) {
+          setState(() {
+            _databases = [];
+            _selectedDatabase = null;
+            _url = value;
+            _isLoading = false;
+          });
+        }
       }
     });
   }
@@ -239,14 +240,37 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
   /// Falls back to manual database input if auto detection fails.
   ///
   /// Displays user-friendly error messages on failure.
+  /// Resolves the database of a server that will not list its databases.
+  Future<bool> _resolveDefaultDatabase(String baseUrl, String protocol) async {
+    try {
+      final defaultDb = await OdooDatabaseDiscovery.getDefaultDatabase(
+        baseUrl,
+      ).timeout(const Duration(seconds: 20));
+      if (defaultDb == null || defaultDb.isEmpty || !mounted) return false;
+      setState(() {
+        _workingProtocol = protocol;
+        _databases = [defaultDb];
+        _selectedDatabase = defaultDb;
+        _showManualDbInput = false;
+        _errorMessage = null;
+        showError = false;
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _fetchDatabaseList(String url) async {
     try {
+      if (!mounted) return;
       setState(() {
         _isLoading = true;
         _databases.clear();
         _errorMessage = null;
         _workingProtocol = null;
         _showManualDbInput = false;
+        showError = false;
       });
 
       String rawUrl = url;
@@ -255,65 +279,68 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
         caseSensitive: false,
       ).firstMatch(rawUrl);
 
-      List<String> protocolsToTry = [];
-      String host;
-
-      if (match != null) {
-        String detectedProtocol = match.group(1)!.toLowerCase();
-        protocolsToTry = [detectedProtocol];
-        host = rawUrl.substring(detectedProtocol.length);
-      } else {
-        host = rawUrl;
-        protocolsToTry = [selectedProtocol];
-        protocolsToTry.add(
-          selectedProtocol == 'https://' ? 'http://' : 'https://',
-        );
-      }
+      final String host = match != null
+          ? rawUrl.substring(match.group(0)!.length)
+          : rawUrl;
+      final List<String> protocolsToTry = [selectedProtocol];
 
       bool success = false;
       dynamic lastError;
 
       for (String protocol in protocolsToTry) {
         try {
-          final dbList = await _networkService.fetchDatabaseList(
+          final listing = await _networkService.fetchDatabaseList(
             '$protocol$host',
           );
-          if (dbList.isNotEmpty) {
-            setState(() {
-              _databases = dbList;
-              _workingProtocol = protocol;
-              _errorMessage = null;
-              if (dbList.length == 1) {
-                _selectedDatabase = dbList.first;
-              }
-            });
+
+          if (listing.databases.isNotEmpty) {
+            if (mounted) {
+              setState(() {
+                final uniqueDbList = listing.databases.toSet().toList();
+                uniqueDbList.sort(
+                  (a, b) => a.toString().compareTo(b.toString()),
+                );
+                _databases = uniqueDbList;
+                _workingProtocol = protocol;
+                _errorMessage = null;
+                if (uniqueDbList.length == 1) {
+                  _selectedDatabase = uniqueDbList.first;
+                }
+              });
+            }
             success = true;
             break;
-          } else {
+          }
+
+          success = await _resolveDefaultDatabase('$protocol$host', protocol);
+          if (success) break;
+
+          // Typing the name is offered only here: Odoo answered and declined
+          // to list, and discovery found nothing either, so this is the one
+          // remaining way in. Every other failure keeps it hidden, because
+          // nothing has confirmed the address is an Odoo server at all.
+          if (listing.listingDisabled && mounted) {
             setState(() {
               _workingProtocol = protocol;
               _databases = [];
+              _selectedDatabase = null;
               _showManualDbInput = true;
               _errorMessage = null;
+              showError = false;
             });
             success = true;
             break;
           }
+
+          lastError = Exception('No databases found on this server.');
+        } on NotAnOdooServerException catch (error) {
+          lastError = error.reason;
         } catch (error) {
-          if (error is Map && error.containsKey('data')) {
-            setState(() {
-              _workingProtocol = protocol;
-              _databases = [];
-              _showManualDbInput = true;
-              _errorMessage = null;
-            });
-            success = true;
-            break;
-          }
           lastError = error;
         }
       }
-      if (!success) {
+
+      if (!success && mounted) {
         setState(() {
           _databases = [];
           _selectedDatabase = null;
@@ -324,17 +351,21 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
         });
       }
     } catch (e) {
-      setState(() {
-        showError = true;
-        _errorMessage = _formatLoginError(e);
-        _databases = [];
-        _selectedDatabase = null;
-        _showManualDbInput = false;
-      });
+      if (mounted) {
+        setState(() {
+          showError = true;
+          _errorMessage = _formatLoginError(e);
+          _databases = [];
+          _selectedDatabase = null;
+          _showManualDbInput = false;
+        });
+      }
     } finally {
-      setState(() {
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
     }
   }
 
@@ -363,6 +394,17 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
     } else if (errorStr.contains('database') &&
         errorStr.contains('not found')) {
       return 'Selected database is not available. Please choose a different database.';
+    } else if (errorStr.contains('failed host lookup') ||
+        errorStr.contains('nodename nor servname') ||
+        errorStr.contains('no address associated')) {
+      // Checked before the generic socket branch below. A DNS failure is a
+      // SocketException, so it matched "socket" first and told the user to
+      // check an internet connection that was working perfectly well — the
+      // address is simply wrong.
+      return 'Server not found. Please check the server address for typos.';
+    } else if (errorStr.contains('connection refused')) {
+      return 'Server is not responding. Please verify the server address and '
+          'port, and that Odoo is running.';
     } else if (errorStr.contains('network') || errorStr.contains('socket')) {
       return 'Network connection failed. Please check your internet connection.';
     } else if (errorStr.contains('timeout')) {
@@ -373,8 +415,6 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
       return 'Server error occurred. Please try again later or contact your administrator.';
     } else if (errorStr.contains('ssl') || errorStr.contains('certificate')) {
       return 'SSL connection failed. Try using HTTP instead of HTTPS.';
-    } else if (errorStr.contains('connection refused')) {
-      return 'Server is not responding. Please verify the server URL and try again.';
     } else if (errorStr.contains('connection terminated during handshake')) {
       return 'Secure connection failed. The server may not support HTTPS or has an invalid SSL certificate. Try switching to HTTP or contact your administrator.';
     } else {
@@ -411,7 +451,7 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
                 decoration: BoxDecoration(
                   color: isDark ? Colors.grey[950] : Colors.grey[50],
                   image: DecorationImage(
-                    image: const AssetImage("assets/background.png"),
+                    image: const AssetImage("assets/images/background.png"),
                     fit: BoxFit.cover,
                     colorFilter: ColorFilter.mode(
                       isDark
@@ -434,13 +474,13 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
                     onTap: _isLoading
                         ? null
                         : () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => Dashboard(),
-                        ),
-                      );
-                    },
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (context) => Dashboard(),
+                              ),
+                            );
+                          },
                     borderRadius: BorderRadius.circular(32),
                     child: Container(
                       height: 64,
@@ -463,13 +503,13 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Image.asset(
-                      'assets/delivery-icon.png',
+                      'assets/icons/delivery-icon.png',
                       fit: BoxFit.fitWidth,
                       height: 30,
                       width: 30,
                       errorBuilder: (context, error, stackTrace) {
                         return const Icon(
-                          Icons.delivery_dining,
+                          HugeIcons.strokeRoundedShippingTruck02,
                           color: Color(0xFFC03355),
                           size: 20,
                         );
@@ -504,7 +544,7 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
                           alignment: Alignment.center,
                           child: Text(
                             "Add Account",
-                            style: GoogleFonts.montserrat(
+                            style: GoogleFonts.manrope(
                               fontWeight: FontWeight.w600,
                               color: Colors.white,
                               fontSize: 25,
@@ -544,8 +584,13 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
                           _DatabaseDropdown(
                             databases: _databases,
                             selectedDatabase: _selectedDatabase,
-                            onDatabaseChanged: (db) =>
-                                setState(() => _selectedDatabase = db),
+                            onDatabaseChanged: (db) => setState(() {
+                              _selectedDatabase = db;
+                              // The message belongs to the database that
+                              // produced it, so choosing another clears it.
+                              _errorMessage = null;
+                              showError = false;
+                            }),
                           ),
                         if (showError) ...[
                           if (_errorMessage != null)
@@ -558,92 +603,75 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
                             ),
                         ],
                         const SizedBox(height: 30),
-                        SizedBox(
-                          width: double.infinity,
-                          height: 48,
-                          child: ElevatedButton(
-                            onPressed: ((_databases.isEmpty && !_showManualDbInput) ||
-                                (_showManualDbInput && _manualDbController.text.isEmpty) ||
-                                (!_showManualDbInput && _selectedDatabase == null))
-                                ? null
-                                : () {
-                                    setState(() {
-                                      showError = true;
-                                    });
-                                    var url = _url.trim();
-                                    url = url.replaceFirst(
-                                      RegExp(r'^https?://'),
-                                      '',
+                        LoginButton(
+                          text: 'Next',
+                          isLoading: _isLoading,
+                          loadingWidget: const LoadingWidget(
+                            color: Colors.white,
+                            size: 26,
+                            variant: LoadingVariant.staggeredDots,
+                          ),
+                          onPressed:
+                              ((_databases.isEmpty && !_showManualDbInput) ||
+                                  (_showManualDbInput &&
+                                      _manualDbController.text.isEmpty) ||
+                                  (!_showManualDbInput &&
+                                      _selectedDatabase == null))
+                              ? null
+                              : () {
+                                  setState(() {
+                                    showError = true;
+                                  });
+                                  var url = _url.trim();
+                                  url = url.replaceFirst(
+                                    RegExp(r'^https?://'),
+                                    '',
+                                  );
+                                  String finalDb = _showManualDbInput
+                                      ? _manualDbController.text.trim()
+                                      : _selectedDatabase!;
+                                  if (finalDb.isEmpty) {
+                                    setState(
+                                      () => _errorMessage =
+                                          "Database name is required",
                                     );
-                                    String finalDb = _showManualDbInput
-                                        ? _manualDbController.text.trim()
-                                        : _selectedDatabase!;
-                                    if (finalDb.isEmpty) {
-                                      setState(
-                                            () => _errorMessage =
-                                        "Database name is required",
-                                      );
+                                    return;
+                                  }
+                                  if (_urlHistory.containsKey(url)) {
+                                    final entry = _urlHistory[url]!;
+
+                                    if (!_showManualDbInput &&
+                                        (_selectedDatabase == null ||
+                                            _selectedDatabase!.isEmpty)) {
+                                      finalDb = entry['db'] ?? "";
+                                    }
+                                  }
+
+                                  Navigator.push<String>(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => SwitchCredentialsScreen(
+                                        serverUrl: url,
+                                        database: finalDb,
+                                        protocol:
+                                            _workingProtocol ??
+                                            selectedProtocol,
+                                        urlInput: _url,
+                                        session: widget.session,
+                                      ),
+                                    ),
+                                  ).then((returnedError) {
+                                    if (!mounted ||
+                                        returnedError == null ||
+                                        returnedError.isEmpty) {
                                       return;
                                     }
-                                    if (_urlHistory.containsKey(url)) {
-                                      final entry = _urlHistory[url]!;
-
-                                      if (!_showManualDbInput && (_selectedDatabase == null ||
-                                          _selectedDatabase!.isEmpty)) {
-                                        finalDb = entry['db'] ?? "";
-                                      }
-                                    }
-
-                                    Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (_) => SwitchCredentialsScreen(
-                                          serverUrl: url,
-                                          database: finalDb,
-                                          protocol:
-                                              _workingProtocol ??
-                                              selectedProtocol,
-                                          urlInput: _url,
-                                          session: widget.session,
-                                        ),
-                                      ),
-                                    );
-                                  },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.black,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              elevation: 0,
-                            ),
-                            child: _isLoading
-                                ? Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Text(
-                                        'Checking',
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w600,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      LoadingAnimationWidget.staggeredDotsWave(
-                                        color: Colors.white,
-                                        size: 28,
-                                      ),
-                                    ],
-                                  )
-                                : const Text(
-                                    'Next',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                          ),
+                                    setState(() {
+                                      _errorMessage = returnedError;
+                                      showError = true;
+                                    });
+                                  });
+                                },
                         ),
                       ],
                     ),
@@ -663,6 +691,7 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
   Widget _buildManualDbInput() {
     return TextFormField(
       controller: _manualDbController,
+      cursorColor: Colors.black,
       validator: (value) {
         if (value == null || value.trim().isEmpty)
           return 'Database name is required';
@@ -749,7 +778,18 @@ class _UrlInputField extends StatelessWidget {
       },
 
       onSelected: (selection) {
-        onUrlChanged(selection);
+        String hostOnly = selection;
+        final match = RegExp(
+          r'^(https?://)',
+          caseSensitive: false,
+        ).firstMatch(selection);
+        if (match != null) {
+          final detectedProtocol = match.group(1)!.toLowerCase();
+          hostOnly = selection.substring(match.group(0)!.length);
+          onProtocolChanged(detectedProtocol);
+        }
+        controller.text = hostOnly;
+        onUrlChanged(hostOnly);
         final entry = urlHistory[selection];
         if (entry != null && entry['db']?.isNotEmpty == true) {
           onDatabaseSelected(entry['db']!);
@@ -760,13 +800,31 @@ class _UrlInputField extends StatelessWidget {
         return TextFormField(
           controller: controller,
           focusNode: focusNode,
+          cursorColor: Colors.black,
           validator: (value) {
             if (value == null || value.isEmpty) {
               return 'Server address is required';
             }
             return null;
           },
-          onChanged: onUrlChanged,
+          onChanged: (value) {
+            final match = RegExp(
+              r'^(https?://)',
+              caseSensitive: false,
+            ).firstMatch(value);
+            if (match != null) {
+              final detected = match.group(1)!.toLowerCase();
+              final hostOnly = value.substring(match.group(0)!.length);
+              controller.text = hostOnly;
+              controller.selection = TextSelection.collapsed(
+                offset: hostOnly.length,
+              );
+              onProtocolChanged(detected);
+              onUrlChanged(hostOnly);
+              return;
+            }
+            onUrlChanged(value);
+          },
           style: GoogleFonts.manrope(
             color: Colors.black,
             fontSize: 14,
@@ -811,10 +869,10 @@ class _UrlInputField extends StatelessWidget {
                         )
                         .toList(),
                     onChanged: onProtocolChanged,
-                    buttonStyleData: ButtonStyleData(
-                      padding: EdgeInsets.symmetric(horizontal: 8),
+                    buttonStyleData: const ButtonStyleData(
+                      padding: EdgeInsets.symmetric(horizontal: 4),
                       height: 36,
-                      width: MediaQuery.of(context).size.width * 0.23,
+                      width: 95,
                     ),
                     dropdownStyleData: DropdownStyleData(
                       maxHeight: 200,
@@ -826,14 +884,14 @@ class _UrlInputField extends StatelessWidget {
                     ),
                     iconStyleData: const IconStyleData(
                       icon: Icon(
-                        Icons.keyboard_arrow_down,
+                        HugeIcons.strokeRoundedArrowDown01,
                         size: 16,
                         color: Colors.black54,
                       ),
                       iconSize: 18,
                       iconEnabledColor: Colors.black54,
                       openMenuIcon: Icon(
-                        Icons.keyboard_arrow_up,
+                        HugeIcons.strokeRoundedArrowUp01,
                         size: 16,
                         color: Colors.black54,
                       ),
@@ -848,11 +906,10 @@ class _UrlInputField extends StatelessWidget {
                     child: SizedBox(
                       width: 18,
                       height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.2,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          Colors.black54,
-                        ),
+                      child: const LoadingWidget(
+                        size: 18,
+                        color: Colors.black54,
+                        variant: LoadingVariant.staggeredDots,
                       ),
                     ),
                   )
@@ -997,7 +1054,7 @@ class _DatabaseDropdown extends StatelessWidget {
         offset: const Offset(0, -4),
       ),
       iconStyleData: const IconStyleData(
-        icon: Icon(Icons.keyboard_arrow_down_rounded, color: Colors.black54),
+        icon: Icon(HugeIcons.strokeRoundedArrowDown01, color: Colors.black54),
       ),
     );
   }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:hugeicons/hugeicons.dart';
 
 import '../../core/colors/app_colors.dart';
 import '../../core/navigation/global_keys.dart';
@@ -36,7 +37,6 @@ class CustomSnackbar {
     Duration duration = const Duration(seconds: 3),
   }) {
     try {
-      // Prevent crashes if context is already unmounted
       if (!context.mounted) {
         return;
       }
@@ -45,31 +45,29 @@ class CustomSnackbar {
       return;
     }
 
-    void tryShow() {
+    try {
+      ScaffoldMessengerState? messenger;
+
       try {
-        final ScaffoldMessengerState? messenger =
-            scaffoldMessengerKey.currentState;
-        if (messenger == null || !messenger.mounted) {
-          return;
+        if (context.mounted) {
+          messenger = ScaffoldMessenger.of(context);
         }
+      } catch (_) {}
 
-        BuildContext? themeCtx;
-        try {
-          themeCtx = navigatorKey.currentContext;
-          if (themeCtx != null && themeCtx.mounted) {
-            Theme.of(themeCtx);
-          } else {
-            themeCtx = null;
-          }
-        } catch (e) {
-          themeCtx = null;
-        }
+      messenger ??= scaffoldMessengerKey.currentState;
 
-        _showWithMessenger(messenger, themeCtx, title, message, type, duration);
-      } catch (e) {}
-    }
+      if (messenger == null || !messenger.mounted) return;
 
-    WidgetsBinding.instance.addPostFrameCallback((_) => tryShow());
+      BuildContext? themeCtx;
+      try {
+        themeCtx = context.mounted ? context : navigatorKey.currentContext;
+        if (themeCtx != null && !themeCtx.mounted) themeCtx = null;
+      } catch (_) {
+        themeCtx = null;
+      }
+
+      _showWithMessenger(messenger, themeCtx, title, message, type, duration);
+    } catch (_) {}
   }
 
   static void _showWithMessenger(
@@ -101,6 +99,10 @@ class CustomSnackbar {
 
       try {
         messenger.hideCurrentSnackBar();
+      } catch (e) {}
+
+      try {
+        FocusManager.instance.primaryFocus?.unfocus();
       } catch (e) {}
 
       try {
@@ -145,6 +147,7 @@ class CustomSnackbar {
             ),
             backgroundColor: colors.backgroundColor,
             behavior: SnackBarBehavior.floating,
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
@@ -152,6 +155,8 @@ class CustomSnackbar {
             elevation: 8,
           ),
         );
+
+        WidgetsBinding.instance.scheduleFrame();
       } catch (e) {}
     } catch (e) {}
   }
@@ -161,36 +166,36 @@ class CustomSnackbar {
     switch (type) {
       case SnackbarType.info:
         return _SnackbarColors(
-          icon: Icons.info_outline,
+          icon: HugeIcons.strokeRoundedInformationCircle,
           iconColor: Colors.blue[300]!,
-          iconBackgroundColor: Colors.blue.withOpacity(0.2),
+          iconBackgroundColor: Colors.blue.withValues(alpha: 0.2),
           backgroundColor: isDark
               ? AppColors.infoBackgroundDark
               : AppColors.infoBackgroundLight,
         );
       case SnackbarType.success:
         return _SnackbarColors(
-          icon: Icons.check_circle_outline,
+          icon: HugeIcons.strokeRoundedCheckmarkCircle02,
           iconColor: Colors.green[300]!,
-          iconBackgroundColor: Colors.green.withOpacity(0.2),
+          iconBackgroundColor: Colors.green.withValues(alpha: 0.2),
           backgroundColor: isDark
               ? AppColors.successBackgroundDark
               : AppColors.successBackgroundLight,
         );
       case SnackbarType.warning:
         return _SnackbarColors(
-          icon: Icons.warning_outlined,
+          icon: HugeIcons.strokeRoundedAlert02,
           iconColor: Colors.orange[300]!,
-          iconBackgroundColor: Colors.orange.withOpacity(0.2),
+          iconBackgroundColor: Colors.orange.withValues(alpha: 0.2),
           backgroundColor: isDark
               ? AppColors.warningBackgroundDark
               : AppColors.warningBackgroundLight,
         );
       case SnackbarType.error:
         return _SnackbarColors(
-          icon: Icons.error_outline,
+          icon: HugeIcons.strokeRoundedAlert02,
           iconColor: Colors.red[300]!,
-          iconBackgroundColor: Colors.red.withOpacity(0.2),
+          iconBackgroundColor: Colors.red.withValues(alpha: 0.2),
           backgroundColor: isDark
               ? AppColors.errorBackgroundDark
               : AppColors.errorBackgroundLight,
@@ -198,9 +203,6 @@ class CustomSnackbar {
     }
   }
 
-  // ────────────────────────────────────────────────
-  // Convenience methods (most common usage)
-  // ────────────────────────────────────────────────
   static void showSuccess(BuildContext context, String message) {
     show(
       context: context,

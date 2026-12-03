@@ -2,10 +2,10 @@ import 'package:hive_ce/hive.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../NavBars/Pickings/PickingFormPage/models/move_line.dart';
 import '../NavBars/Pickings/PickingFormPage/models/return_picking.dart';
 import '../NavBars/Pickings/PickingFormPage/services/hive_service.dart';
 import '../core/company/session/company_session_manager.dart';
+import '../shared/utils/odoo_version.dart';
 
 /// Service that syncs essential picking-related data from Odoo to local Hive storage
 /// so the picking form can work offline (or with very poor connectivity).
@@ -40,7 +40,6 @@ class PickingFormToOffline {
     await loadUsers();
     await loadProductMoves();
     await loadOperationTypes();
-    await loadStockMoveLines();
     await loadAndCacheReturnPickings();
   }
 
@@ -165,6 +164,8 @@ class PickingFormToOffline {
   }
 
   Future<void> loadProductMoves() async {
+    final prefs = await SharedPreferences.getInstance();
+    final uomField = stockMoveUomField(prefs.getInt('version') ?? 0);
     try {
       final prefs = await SharedPreferences.getInstance();
       userId = prefs.getInt('userId') ?? 0;
@@ -178,7 +179,7 @@ class PickingFormToOffline {
             'id',
             'product_id',
             'product_uom_qty',
-            'product_uom',
+            uomField,
             'picking_id',
             'state',
           ],
@@ -213,56 +214,11 @@ class PickingFormToOffline {
     } catch (e) {}
   }
 
-  Future<void> loadStockMoveLines() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      userId = prefs.getInt('userId') ?? 0;
-
-      final moveLines = await CompanySessionManager.callKwWithCompany({
-        'model': 'stock.move.line',
-        'method': 'search_read',
-        'args': [[]],
-        'kwargs': {
-          'fields': [
-            'picking_id',
-            'product_id',
-            'location_id',
-            'lot_id',
-            'quantity_product_uom',
-          ],
-        },
-      });
-
-      if (moveLines != null) {
-        final List<Map<String, dynamic>> moveLinesList =
-            List<Map<String, dynamic>>.from(moveLines);
-
-        final box = await Hive.openBox<MoveLine>('move_lines');
-
-        for (var line in moveLinesList) {
-          final pickingValue = line['picking_id'];
-          final pickingId = (pickingValue is List && pickingValue.isNotEmpty)
-              ? pickingValue[0]
-              : 0;
-
-          final moveLine = MoveLine(
-            id: line['id'] ?? 0,
-            pickingId: pickingId,
-            data: line,
-          );
-
-          await box.put('${pickingId}_${line['id'] ?? 0}', moveLine);
-        }
-      }
-    } catch (e) {}
-  }
-
   /// Loads return pickings and caches them keyed by original picking ID.
   Future<void> loadAndCacheReturnPickings() async {
     final box = await Hive.openBox<ReturnPicking>('return_pickings');
 
     try {
-      // Step 1: Get all pickings and their return_ids
       final returnData = await CompanySessionManager.callKwWithCompany({
         'model': 'stock.picking',
         'method': 'search_read',
@@ -279,7 +235,6 @@ class PickingFormToOffline {
         final List<dynamic> returnIds = picking['return_ids'] ?? [];
         if (returnIds.isEmpty) continue;
 
-        // Step 2: Fetch details of return pickings
         final returnFilteredData =
             await CompanySessionManager.callKwWithCompany({
               'model': 'stock.picking',
@@ -316,7 +271,6 @@ class PickingFormToOffline {
             data: data,
           );
 
-          // Key by original picking ID (overwrites if multiple returns)
           await box.put('${pickingId}', returnPicking);
         }
       }

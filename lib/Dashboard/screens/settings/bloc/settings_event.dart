@@ -22,15 +22,6 @@ class ToggleDarkModeEvent extends SettingsEvent {
   ToggleDarkModeEvent(this.isDarkMode);
 }
 
-/// Toggles reduced motion / accessibility mode.
-///
-/// Disables or enables animations/transitions throughout the app.
-class ToggleReduceMotionEvent extends SettingsEvent {
-  /// `true` = reduce motion (minimal animations), `false` = full animations
-  final bool reduceMotion;
-  ToggleReduceMotionEvent(this.reduceMotion);
-}
-
 /// Updates the user's preferred display language.
 ///
 /// Saves locally and (if online) updates the user record in Odoo.
@@ -57,11 +48,6 @@ class UpdateTimezoneEvent extends SettingsEvent {
   final String languageCode;
   UpdateTimezoneEvent(this.timezone, this.timezoneCode, this.languageCode);
 }
-
-/// Requests to clear the app's temporary cache directory.
-///
-/// Used to free up storage space (images, temp files, etc.).
-class ClearCacheEvent extends SettingsEvent {}
 
 /// Refreshes the lists of available languages, currencies, and timezones from Odoo.
 ///

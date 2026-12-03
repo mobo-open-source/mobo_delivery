@@ -1,22 +1,25 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import '../../../../NavBars/GoogleMap/pages/route_visualization_page.dart';
-import '../../../../NavBars/OfflineSync/pages/offline_sync_page.dart';
+import '../../../../NavBars/Home/pages/home_page.dart';
+import '../../../../NavBars/MapBox/pages/route_visualization_page.dart';
+
 import '../../../../NavBars/Pickings/PickingListPage/pages/pickings_grouped_page.dart';
 import '../../../../NavBars/ReturnManagement/pages/return_management_page.dart';
+import '../../../../NavBars/AttachDocument/pages/attach_documents_page.dart';
 import '../../../../StoreToOffline/attachment_and_notes.dart';
 import '../../../../StoreToOffline/picking_form.dart';
 import '../../../../StoreToOffline/picking_list.dart';
 import '../../../../StoreToOffline/return.dart';
-import '../../../models/profile.dart';
-import '../../../services/hive_profile_service.dart';
+import '../../../../shared/utils/odoo_datetime_format.dart';
 import '../../../services/odoo_dashboard_service.dart';
 import '../../../services/storage_service.dart';
+import '../../../../core/company/services/connectivity_service.dart';
 import 'dashboard_event.dart';
 import 'dashboard_state.dart';
+import '../../../../shared/utils/odoo_version.dart';
 
 /// Central business logic for the main dashboard screen.
 ///
@@ -33,19 +36,71 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
 
   late OdooDashboardService odooService;
 
-  // Offline storage handlers (static to share across the app)
+  /// Guards the one-shot retry after a profile fetch that didn't populate
+  /// (e.g. the early RPC raced with session refresh and came back empty).
+  bool _didProfileAutoRetry = false;
+
   static final pickingListToOffline pickingList = pickingListToOffline();
   static final PickingFormToOffline PickingForm = PickingFormToOffline();
   static final ReturnToOffline Return = ReturnToOffline();
   static final AttachmentAndNotesToOffline attachmentAndNotes =
-  AttachmentAndNotesToOffline();
+      AttachmentAndNotesToOffline();
+
+  /// Bottom-nav tabs — static so they render before the session finishes loading.
+  static const List<Map<String, dynamic>> navPages = [
+    {
+      'title': 'Home',
+      'label': 'Home',
+      'icon': HugeIcons.strokeRoundedHome01,
+      'route': HomePage(),
+    },
+    {
+      'title': 'Pickings',
+      'label': 'Pickings',
+      'icon': HugeIcons.strokeRoundedShoppingBasket01,
+      'route': PickingsGroupedPage(),
+    },
+    {
+      'title': 'Route',
+      'label': 'Route',
+      'icon': HugeIcons.strokeRoundedRoute02,
+      'route': RouteVisualizationPage(),
+    },
+    {
+      'title': 'Returns',
+      'label': 'Return',
+      'icon': HugeIcons.strokeRoundedReturnRequest,
+      'route': ReturnManagementPage(),
+    },
+    {
+      'title': 'Documents',
+      'label': 'Documents',
+      'icon': HugeIcons.strokeRoundedDocumentAttachment,
+      'route': AttachDocumentsPage(),
+    },
+  ];
 
   DashboardBloc(this.storageService, this.serviceFactory)
-      : super(const DashboardState(isLoading: true)) {
+    : super(const DashboardState(isLoading: true, pages: navPages)) {
     on<InitializeDashboard>(_onInitializeDashboard);
     on<ChangeTab>(_onChangeTab);
     on<LoadUserProfile>(_onLoadUserProfile);
     on<RefreshUserProfile>(_onRefreshUserProfile);
+    on<ServerReachabilityChanged>(
+      (event, emit) => emit(state.copyWith(isServerReachable: event.reachable)),
+    );
+
+    _serverSub = ConnectivityService.instance.onServerChanged.listen(
+      (reachable) => add(ServerReachabilityChanged(reachable)),
+    );
+  }
+
+  StreamSubscription<bool>? _serverSub;
+
+  @override
+  Future<void> close() {
+    _serverSub?.cancel();
+    return super.close();
   }
 
   /// Handles app/dashboard initialization
@@ -55,7 +110,9 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
   ///   - Loads user profile
   ///   - Sets up navigation pages
   Future<void> _onInitializeDashboard(
-      InitializeDashboard event, Emitter<DashboardState> emit) async {
+    InitializeDashboard event,
+    Emitter<DashboardState> emit,
+  ) async {
     emit(state.copyWith(isLoading: true));
 
     final sessionData = await storageService.getSessionData();
@@ -79,44 +136,16 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
 
     odooService = serviceFactory(url, session);
     await _initializeOfflineClients();
-    await _loadUserProfile(emit);
 
-    emit(state.copyWith(
-      isLoading: false,
-      currentIndex: event.initialIndex,
-      pages: [
-        {
-          'title': 'Pickings by Location',
-          'label': 'Pickings',
-          'icon': HugeIcons.strokeRoundedShoppingBasket01,
-          'route': const PickingsGroupedPage(),
-        },
-        {
-          'title': 'Route Visualization',
-          'label': 'Route',
-          'icon': HugeIcons.strokeRoundedRoute02,
-          'route': const RouteVisualizationPage(),
-        },
-        {
-          'title': 'Return Management',
-          'label': 'Return',
-          'icon': HugeIcons.strokeRoundedReturnRequest,
-          'route': const ReturnManagementPage(),
-        },
-        {
-          'title': 'Offline Sync',
-          'label': 'Offline',
-          'icon': HugeIcons.strokeRoundedHotspotOffline,
-          'route': const OfflineSyncPage(),
-        },
-        {
-          'title': 'Others',
-          'label': 'Others',
-          'icon': HugeIcons.strokeRoundedMore,
-          'route': null,
-        },
-      ],
-    ));
+    emit(
+      state.copyWith(
+        isLoading: false,
+        currentIndex: event.initialIndex,
+        pages: navPages,
+      ),
+    );
+
+    add(LoadUserProfile());
   }
 
   /// Simply updates the current tab index
@@ -126,13 +155,17 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
 
   /// Public event handler to (re)load user profile
   Future<void> _onLoadUserProfile(
-      LoadUserProfile event, Emitter<DashboardState> emit) async {
+    LoadUserProfile event,
+    Emitter<DashboardState> emit,
+  ) async {
     await _loadUserProfile(emit);
   }
 
   /// Public event handler to refresh profile (usually after settings/company change)
   Future<void> _onRefreshUserProfile(
-      RefreshUserProfile event, Emitter<DashboardState> emit) async {
+    RefreshUserProfile event,
+    Emitter<DashboardState> emit,
+  ) async {
     await _loadUserProfile(emit);
   }
 
@@ -142,95 +175,104 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
     PickingForm.initializeOdooClient();
     Return.initializeOdooClient();
     attachmentAndNotes.initializeOdooClient();
+    await OdooDateTimeFormat.loadCached();
+    unawaited(OdooDateTimeFormat.ensureFetched());
   }
 
-  String safeString(dynamic value) =>
-      value is String ? value : '';
+  String safeString(dynamic value) => value is String ? value : '';
 
   /// Core method: Load or refresh user profile data
-  ///   - Online: fetch from Odoo → save to storage + Hive
+  ///   - Online: fetch from Odoo → save to storage
   ///   - Offline: use cached data from storage
   ///   - Updates state with name, email, profile picture bytes
   ///   - Also saves image to account list for quick access
   Future<void> _loadUserProfile(Emitter<DashboardState> emit) async {
     final sessionData = await storageService.getSessionData();
     final userId = sessionData['userId'];
+
+    /// Greet the user from the session before going near the network. Their
+    /// name was stored at login, so waiting on a `res.users` read to show it
+    /// means an unreachable server, an expired session or a cold cache all
+    /// leave the header greeting nobody at all.
+    final sessionName = safeString(sessionData['userName']);
+    if (sessionName.isNotEmpty &&
+        (state.userName?.isEmpty ?? true) &&
+        !emit.isDone) {
+      emit(state.copyWith(userName: sessionName));
+    }
+
     final isOnline = await odooService.checkNetworkConnectivity();
+    if (!emit.isDone) {
+      emit(state.copyWith(isServerReachable: isOnline));
+    }
     Map<String, dynamic>? userDetails;
-    final prefs = await SharedPreferences.getInstance();
-    int version = prefs.getInt('version') ?? 0;
+    bool liveFetchSucceeded = false;
 
     if (isOnline) {
-      Profile? profile;
-      userDetails = await odooService.getUserProfile(userId);
-      if (userDetails != null) {
-        await storageService.saveUserProfile(userDetails);
-        String mobile = '';
+      try {
+        userDetails = await odooService
+            .getUserProfile(userId)
+            .timeout(const Duration(seconds: 15));
         if (userDetails != null) {
-          if (version < 18) {
-            mobile = (userDetails['mobile'] is String) ? userDetails['mobile']! : '';
-          } else {
-            mobile = (userDetails['mobile_phone'] is String) ? userDetails['mobile_phone']! : '';
-          }
+          await storageService.saveUserProfile(userDetails);
+          liveFetchSucceeded = true;
         }
-        String? profileImage;
-        final imgValue = userDetails?['image_1920'];
-        if (imgValue is String) {
-          profileImage = imgValue;
-        } else {
-          profileImage = null;
-        }
-        profile = Profile(
-          name: safeString(userDetails?['name']),
-          email: safeString(userDetails?['email']),
-          phone: safeString(userDetails?['phone']),
-          mobile: mobile,
-          company: userDetails?['company_id'] != null &&
-              (userDetails!['company_id'] as List).isNotEmpty
-              ? userDetails['company_id'][1].toString()
-              : '',
-          website: safeString(userDetails?['website']),
-          jobTitle: safeString(userDetails?['position']),
-          profileImage: profileImage,
-          mapToken: (await storageService.getSessionData())['mapToken']
-              ?.toString() ??
-              '',
-        );
-
-        await HiveProfileService().saveProfile(profile);
+      } on OdooSessionExpiredException {
+        userDetails = await storageService.getSavedUserProfile();
+      } on TimeoutException {
+        userDetails = await storageService.getSavedUserProfile();
+      } catch (e) {
+        userDetails = await storageService.getSavedUserProfile();
       }
     } else {
       userDetails = await storageService.getSavedUserProfile();
     }
 
     if (userDetails != null) {
-      // Prepare profile picture bytes for UI
-      final imageBase64 = userDetails['image_1920']?.toString();
-      final profilePicBytes = (imageBase64 != null &&
-          imageBase64.isNotEmpty &&
-          imageBase64 != 'false')
+      final imageBase64 = odooBinaryContent(userDetails['image_1920']);
+      final profilePicBytes =
+          (imageBase64 != null &&
+              imageBase64.isNotEmpty &&
+              imageBase64 != 'false')
           ? base64Decode(imageBase64)
           : null;
 
-      emit(state.copyWith(
-        userName: safeString(userDetails['name']),
-        mail: safeString(userDetails['email']),
-        profilePicBytes: profilePicBytes,
-      ));
+      emit(
+        state.copyWith(
+          userName: safeString(userDetails['name']),
+          mail: safeString(userDetails['email']),
+          profilePicBytes: profilePicBytes,
+        ),
+      );
     }
 
-    // Also update account list with latest image
-   final base64Image = userDetails?['image_1920'];
+    final base64Image = odooBinaryContent(userDetails?['image_1920']);
 
-    final currentAccounts = await storageService.getAccounts();
-
-    final existing = currentAccounts.firstWhere(
-          (a) => a['userId'] == userDetails?['id'],
-      orElse: () => {},
+    /// Keep the switcher's cached avatar in step with the server. The match
+    /// lives in the storage service so the profile screen can do the same
+    /// thing the moment a picture is saved, instead of relying on this
+    /// refresh — which only runs on returning to Home, and so never fires
+    /// when the user changes their picture and switches account immediately.
+    await storageService.updateAccountImage(
+      userId: userDetails?['id'],
+      url: sessionData['url'],
+      database: sessionData['db'],
+      image: base64Image,
     );
 
-    final accountWithImage = {...existing, 'image': base64Image};
-
-    await storageService.saveAccount(accountWithImage);
+    if (isOnline && !liveFetchSucceeded && !_didProfileAutoRetry) {
+      final stillEmpty =
+          (userDetails?['name'] == null ||
+          userDetails!['name'].toString().trim().isEmpty);
+      if (stillEmpty) {
+        _didProfileAutoRetry = true;
+        Timer(const Duration(seconds: 3), () {
+          if (isClosed) return;
+          add(RefreshUserProfile());
+        });
+      }
+    } else if (liveFetchSucceeded) {
+      _didProfileAutoRetry = false;
+    }
   }
 }

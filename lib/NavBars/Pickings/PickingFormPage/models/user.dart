@@ -39,7 +39,7 @@ class User {
   factory User.fromJson(Map<String, dynamic> json) {
     return User(
       id: json['id'] ?? 0,
-      name: json['name'] ?? '',
+      name: json['display_name'] ?? json['name'] ?? '',
     );
   }
 
@@ -50,9 +50,6 @@ class User {
   /// • Preparing data for dropdowns or other serialization
   /// • Debugging or logging
   Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'name': name,
-    };
+    return {'id': id, 'name': name};
   }
 }

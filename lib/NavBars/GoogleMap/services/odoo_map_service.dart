@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:encrypt/encrypt.dart' as encrypt;
-import 'package:http/http.dart' as http;
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
 
@@ -31,28 +31,16 @@ class OdooMapService {
     if (session == null) throw Exception("No active session");
   }
 
-  /// Checks if the device has internet access **and** can reach the Odoo server.
+  /// Reports whether the device has a network connection at all.
   ///
-  /// First checks general connectivity via `connectivity_plus`.
-  /// Then performs a quick GET request to `$url/web` with 5-second timeout.
-  /// Returns `true` only if both conditions are satisfied.
+  /// Radio state only — see the note on the matching check in
+  /// `PickingService.checkNetworkConnectivity`: requiring `GET $url/web` to
+  /// return 200 within 5s reported "offline" on healthy connections.
   Future<bool> checkNetworkConnectivity() async {
     final prefs = await SharedPreferences.getInstance();
     url = prefs.getString('url') ?? '';
     final connectivityResult = await Connectivity().checkConnectivity();
-
-    if (connectivityResult != ConnectivityResult.none) {
-      try {
-        final response = await http
-            .get(Uri.parse('$url/web'))
-            .timeout(const Duration(seconds: 5));
-
-        return response.statusCode == 200;
-      } catch (e) {
-        return false;
-      }
-    }
-    return false;
+    return connectivityResult.any((r) => r != ConnectivityResult.none);
   }
 
   /// Decrypts AES-CBC encrypted text (used for Google Maps API key).
@@ -64,24 +52,37 @@ class OdooMapService {
   /// **Security note**: Hardcoded key is **not** production-safe. Consider using secure storage
   /// (e.g. flutter_secure_storage) or server-side key management.
   String decryptText(String base64Text) {
-    final fullBytes = base64.decode(base64Text);
+    try {
+      final fullBytes = base64.decode(base64Text);
 
-    final ivBytes = fullBytes.sublist(0, 16);
-    final encryptedBytes = fullBytes.sublist(16);
+      if (fullBytes.length <= 16) {
+        return base64Text;
+      }
 
-    final key = encrypt.Key.fromUtf8("my32lengthsupersecretnooneknows!");
-    final iv = encrypt.IV(ivBytes);
+      final ivBytes = fullBytes.sublist(0, 16);
+      final encryptedBytes = fullBytes.sublist(16);
 
-    final encrypter = encrypt.Encrypter(
-      encrypt.AES(key, mode: encrypt.AESMode.cbc, padding: "PKCS7"),
-    );
+      final keyStr = dotenv.env['ENCRYPTION_KEY'];
+      if (keyStr == null || keyStr.length != 32) {
+        throw Exception(
+          'Missing or invalid ENCRYPTION_KEY in .env file (must be 32 chars).',
+        );
+      }
+      final key = encrypt.Key.fromUtf8(keyStr);
+      final iv = encrypt.IV(ivBytes);
 
-    final decrypted = encrypter.decrypt(
-      encrypt.Encrypted(encryptedBytes),
-      iv: iv,
-    );
+      final encrypter = encrypt.Encrypter(
+        encrypt.AES(key, mode: encrypt.AESMode.cbc, padding: 'PKCS7'),
+      );
 
-    return decrypted;
+      final decrypted = encrypter.decrypt(
+        encrypt.Encrypted(encryptedBytes),
+        iv: iv,
+      );
+      return decrypted;
+    } catch (e) {
+      return base64Text;
+    }
   }
 
   /// Fetches and decrypts the Google Maps API key stored in the current company record.
@@ -147,7 +148,13 @@ class OdooMapService {
         'method': 'search_read',
         'args': [],
         'kwargs': {
-          'fields': ['id', 'name', 'location_id', 'location_dest_id', 'partner_id'],
+          'fields': [
+            'id',
+            'name',
+            'location_id',
+            'location_dest_id',
+            'partner_id',
+          ],
         },
       });
 
@@ -176,7 +183,9 @@ class OdooMapService {
             ['id', 'in', locationIds.toList()],
           ],
         ],
-        'kwargs': {'fields': ['id', 'company_id']},
+        'kwargs': {
+          'fields': ['id', 'company_id'],
+        },
       });
 
       final locationToCompany = <int, int>{};
@@ -226,18 +235,34 @@ class OdooMapService {
       for (var picking in pickingItems) {
         Map<String, dynamic> enrichedPicking = Map.from(picking);
 
-        int? locationId = picking['location_id'] is List && picking['location_id'].isNotEmpty
+        int? locationId =
+            picking['location_id'] is List && picking['location_id'].isNotEmpty
             ? picking['location_id'][0]
             : null;
-        int? destLocationId = picking['location_dest_id'] is List && picking['location_dest_id'].isNotEmpty
+        int? destLocationId =
+            picking['location_dest_id'] is List &&
+                picking['location_dest_id'].isNotEmpty
             ? picking['location_dest_id'][0]
             : null;
-        int? partnerId = picking['partner_id'] is List && picking['partner_id'].isNotEmpty
+        int? partnerId =
+            picking['partner_id'] is List && picking['partner_id'].isNotEmpty
             ? picking['partner_id'][0]
             : null;
 
-        String startingPoint = _getAddressFromMaps(locationId, partnerId, locationToCompany, companyAddresses, partnerAddresses);
-        String destinationPoint = _getAddressFromMaps(destLocationId, partnerId, locationToCompany, companyAddresses, partnerAddresses);
+        String startingPoint = _getAddressFromMaps(
+          locationId,
+          partnerId,
+          locationToCompany,
+          companyAddresses,
+          partnerAddresses,
+        );
+        String destinationPoint = _getAddressFromMaps(
+          destLocationId,
+          partnerId,
+          locationToCompany,
+          companyAddresses,
+          partnerAddresses,
+        );
 
         enrichedPicking['starting_point'] = startingPoint;
         enrichedPicking['destination_point'] = destinationPoint;
@@ -260,12 +285,21 @@ class OdooMapService {
     if (data != null) {
       for (var item in data) {
         final id = item['id'];
-        final addressParts = [
-          item['street'],
-          item['city'],
-          item['state_id'] is List && item['state_id'].length > 1 ? item['state_id'][1] : null,
-          item['country_id'] is List && item['country_id'].length > 1 ? item['country_id'][1] : null,
-        ].where((part) => part != null && part.toString().trim().isNotEmpty).join(', ');
+        final addressParts =
+            [
+                  item['street'],
+                  item['city'],
+                  item['state_id'] is List && item['state_id'].length > 1
+                      ? item['state_id'][1]
+                      : null,
+                  item['country_id'] is List && item['country_id'].length > 1
+                      ? item['country_id'][1]
+                      : null,
+                ]
+                .where(
+                  (part) => part != null && part.toString().trim().isNotEmpty,
+                )
+                .join(', ');
         map[id] = addressParts;
       }
     }
@@ -279,12 +313,12 @@ class OdooMapService {
   ///   2. Partner (customer/supplier) address
   /// Returns empty string if no match found.
   String _getAddressFromMaps(
-      int? locationId,
-      int? partnerId,
-      Map<int, int> locationToCompany,
-      Map<int, String> companyAddresses,
-      Map<int, String> partnerAddresses,
-      ) {
+    int? locationId,
+    int? partnerId,
+    Map<int, int> locationToCompany,
+    Map<int, String> companyAddresses,
+    Map<int, String> partnerAddresses,
+  ) {
     if (locationId != null && locationToCompany.containsKey(locationId)) {
       int companyId = locationToCompany[locationId]!;
       if (companyAddresses.containsKey(companyId)) {

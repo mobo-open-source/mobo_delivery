@@ -2,18 +2,18 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:flutter_svg/svg.dart';
 import 'package:hugeicons/hugeicons.dart';
-import 'package:loading_animation_widget/loading_animation_widget.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:provider/provider.dart';
-import '../../../../NavBars/AttachDocument/pages/attach_documents_page.dart';
-import '../../../../NavBars/PickingNotes/screens/picking_notes_page.dart';
+import '../../../../NavBars/MapBox/services/route_navigation_bus.dart';
+import '../../../../StoreToOffline/pending_sync_service.dart';
+import '../../../../StoreToOffline/sync_center_page.dart';
+
 import '../../../../Rating/review_service.dart';
 import '../../../../core/company/infrastructure/company_refresh_bus.dart';
 import '../../../../core/company/providers/company_provider.dart';
+import '../../../../core/session/database_expiry.dart';
 import '../../../../core/company/widgets/company_selector_widget.dart';
-import '../../../../core/providers/motion_provider.dart';
 import '../../../../shared/utils/globals.dart';
 import '../../../../shared/widgets/snackbar.dart';
 import '../../../services/odoo_dashboard_service.dart';
@@ -22,6 +22,9 @@ import '../../configuration.dart';
 import '../bloc/dashboard_bloc.dart';
 import '../bloc/dashboard_event.dart';
 import '../bloc/dashboard_state.dart';
+import '../widgets/dashboard_bottom_nav_bar.dart';
+import '../../../../shared/widgets/odoo_avatar.dart';
+import '../../../../core/company/services/connectivity_service.dart';
 
 /// Main dashboard screen of the delivery / logistics application.
 ///
@@ -44,10 +47,15 @@ class Dashboard extends StatefulWidget {
   State<Dashboard> createState() => _DashboardState();
 }
 
-class _DashboardState extends State<Dashboard> {
+class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // Re-checked here and on resume: a subscription can lapse while the app
+    // is open or backgrounded, and the stored session would otherwise keep
+    // working until the next cold start.
+    DatabaseExpiry.enforceOnStoredSession();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Future.delayed(const Duration(seconds: 3), () {
         if (mounted) {
@@ -55,6 +63,36 @@ class _DashboardState extends State<Dashboard> {
         }
       });
     });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      ConnectivityService.instance.startMonitoring();
+      PendingSyncService.instance.start();
+      final result = await PendingSyncService.instance.syncAll();
+      if (!mounted || result.skipped || result.isEmpty) return;
+      if (result.succeeded > 0) {
+        CustomSnackbar.showSuccess(
+          context,
+          'Synced ${result.succeeded} offline '
+          '${result.succeeded == 1 ? "change" : "changes"}'
+          '${result.failed > 0 ? " — ${result.failed} pending retry" : ""}.'
+          '${result.droppedLines > 0 ? ' ${result.droppedLines} invalid product '
+                    'line${result.droppedLines == 1 ? "" : "s"} skipped.' : ""}',
+        );
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      DatabaseExpiry.enforceOnStoredSession();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
   }
 
   /// Checks if a given byte array contains SVG content.
@@ -66,8 +104,6 @@ class _DashboardState extends State<Dashboard> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final motionProvider = Provider.of<MotionProvider>(context, listen: false);
-
     return BlocProvider(
       create: (_) => DashboardBloc(DashboardStorageService(), (url, session) {
         return OdooDashboardService(url, session);
@@ -76,273 +112,246 @@ class _DashboardState extends State<Dashboard> {
         builder: (context, state) {
           final bloc = context.read<DashboardBloc>();
 
-          // ── Loading state ────────────────────────────────────────────────
-          if (state.isLoading) {
-            return Scaffold(
-              body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    LoadingAnimationWidget.fourRotatingDots(
-                      color: isDark ? Colors.white : AppStyle.primaryColor,
-                      size: 50,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Loading Delivery App...',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w500,
-                        color: isDark ? Colors.white : AppStyle.primaryColor,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }
-
           final currentPage = state.pages[state.currentIndex];
-          final showAppBar = currentPage['title'] != 'Route Visualization';
 
-          return WillPopScope(
-            // Handle system back button: return to home tab or exit app
-            onWillPop: () async {
-              final bloc = context.read<DashboardBloc>();
-              if (state.currentIndex != 0) {
-                bloc.add(ChangeTab(0));
-                return false;
-              }
-              SystemNavigator.pop();
-              return false;
-            },
-            child: Scaffold(
-              backgroundColor: isDark ? Colors.grey[900] : Colors.grey[50],
-              // ── AppBar (hidden on Route Visualization screen) ─────────────
-              appBar: showAppBar
-                  ? AppBar(
-                      title: Text(
-                        currentPage['title'],
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w600,
-                          color: isDark ? Colors.white : Colors.black,
-                        ),
-                      ),
-                      automaticallyImplyLeading: false,
-                      backgroundColor: isDark
-                          ? Colors.grey[900]
-                          : Colors.grey[50],
-                      actions: [
-                        // Company selector (limited width)
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(
-                            maxWidth: 160,
-                          ),
-                          child: CompanySelectorWidget(
-                            onCompanyChanged: () async {
-                              if (!context.mounted) return;
-                              final provider = context.read<CompanyProvider>();
-                              final companyName =
-                                  provider.selectedCompany?['name']
-                                      ?.toString() ??
-                                  'company';
-                              bloc.add(RefreshUserProfile());
-                              CompanyRefreshBus.notify();
-
-                              CustomSnackbar.showSuccess(
-                                context,
-                                'Switched to $companyName',
-                              );
-                            },
-                          ),
-                        ),
-                        SizedBox(width: 10),
-
-                        // Profile avatar → opens Configuration screen
-                        GestureDetector(
-                          onTap: () async {
-                            await Navigator.push(
-                              context,
-                              PageRouteBuilder(
-                                pageBuilder: (_, __, ___) => Configuration(
-                                  profileImageBytes: state.profilePicBytes,
-                                  userName: state.userName,
-                                  mail: state.mail,
-                                ),
-                                transitionDuration: motionProvider.reduceMotion
-                                    ? Duration.zero
-                                    : const Duration(milliseconds: 300),
-                                reverseTransitionDuration:
-                                    motionProvider.reduceMotion
-                                    ? Duration.zero
-                                    : const Duration(milliseconds: 300),
-                                transitionsBuilder:
-                                    (
-                                      context,
-                                      animation,
-                                      secondaryAnimation,
-                                      child,
-                                    ) {
-                                      if (motionProvider.reduceMotion)
-                                        return child;
-                                      return FadeTransition(
-                                        opacity: animation,
-                                        child: child,
-                                      );
-                                    },
-                              ),
-                            ).then((_) {
-                              bloc.add(RefreshUserProfile());
-                            });
-                          },
-                          child: CircleAvatar(
-                            radius: 20,
-                            backgroundColor: AppStyle.primaryColor,
-                            child: state.profilePicBytes != null
-                                ? isSvgBytes(state.profilePicBytes!)
-                                ? ClipOval(
-                              child: SvgPicture.memory(
-                                state.profilePicBytes!,
-                                width: 40,
-                                height: 40,
-                                fit: BoxFit.cover,
-                              ),
-                            )
-                                : ClipOval(
-                              child: Image.memory(
-                                state.profilePicBytes!,
-                                width: 40,
-                                height: 40,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => Icon(
-                                  HugeIcons.strokeRoundedUser,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            )
-                                : Icon(HugeIcons.strokeRoundedUser, color: Colors.white),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                      ],
-                    )
-                  : null,
-
-              // ── Main content ─────────────────────────────────────────────────
-              body: currentPage['route'] ?? const SizedBox.shrink(),
-
-              // ── Bottom Navigation ────────────────────────────────────────────
-              bottomNavigationBar: BottomNavigationBar(
-                type: BottomNavigationBarType.fixed,
-                backgroundColor: isDark ? Colors.grey[800] : Colors.white,
-                currentIndex: state.currentIndex,
-                onTap: (index) {
+          return ValueListenableBuilder<bool>(
+            valueListenable: RouteNavigationBus.isNavigating,
+            builder: (context, isNavigating, _) {
+              final hideAppBar =
+                  isNavigating && currentPage['title'] == 'Route';
+              return WillPopScope(
+                onWillPop: () async {
                   final bloc = context.read<DashboardBloc>();
-                  final page = state.pages[index];
-
-                  if (page['route'] != null) {
-                    // Normal tab → change page
-                    bloc.add(ChangeTab(index));
-                  } else {
-                    // "More" / "+" tab → show bottom sheet with extra actions
-                    final isDark =
-                        Theme.of(context).brightness == Brightness.dark;
-                    showModalBottomSheet(
-                      context: context,
-                      backgroundColor: isDark ? Colors.black87 : Colors.white,
-                      shape: const RoundedRectangleBorder(
-                        borderRadius: BorderRadius.vertical(
-                          top: Radius.circular(16),
-                        ),
-                      ),
-                      isScrollControlled: true,
-                      builder: (context) {
-                        return SafeArea(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              ListTile(
-                                leading: Icon(
-                                  HugeIcons.strokeRoundedNote05,
-                                  color: isDark ? Colors.white : Colors.black87,
-                                ),
-                                title: Text(
-                                  'Log Notes',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    color: isDark
-                                        ? Colors.white
-                                        : Colors.black87,
-                                  ),
-                                ),
-                                onTap: () {
-                                  Navigator.pop(context);
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) => const PickingNotesPage(),
-                                    ),
-                                  );
-                                },
-                              ),
-                              ListTile(
-                                leading: Icon(
-                                  HugeIcons.strokeRoundedLink01,
-                                  color: isDark ? Colors.white : Colors.black87,
-                                ),
-                                title: Text(
-                                  'Attach Document',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    color: isDark
-                                        ? Colors.white
-                                        : Colors.black87,
-                                  ),
-                                ),
-                                onTap: () {
-                                  Navigator.pop(context);
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) =>
-                                          const AttachDocumentsPage(),
-                                    ),
-                                  );
-                                },
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    );
+                  if (state.currentIndex != 0) {
+                    bloc.add(ChangeTab(0));
+                    return false;
                   }
+                  SystemNavigator.pop();
+                  return false;
                 },
-                selectedItemColor: isDark
-                    ? Colors.white
-                    : AppStyle.primaryColor,
-                unselectedItemColor: isDark ? Colors.white54 : Colors.black54,
-                selectedLabelStyle: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-                unselectedLabelStyle: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w400,
-                  color: isDark ? Colors.white70 : Colors.black54,
-                ),
-                items: state.pages
-                    .map(
-                      (page) => BottomNavigationBarItem(
-                        icon: Icon(page['icon']),
-                        label: page['label'],
+                child: Scaffold(
+                  backgroundColor: isDark ? Colors.grey[900] : Colors.grey[50],
+                  appBar: hideAppBar
+                      ? null
+                      : AppBar(
+                          forceMaterialTransparency: true,
+                          title: Text(
+                            currentPage['title'],
+                            style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w600,
+                              color: isDark ? Colors.white : Colors.black,
+                            ),
+                          ),
+                          automaticallyImplyLeading: false,
+                          backgroundColor: isDark
+                              ? Colors.grey[900]
+                              : Colors.grey[50],
+                          actions: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ValueListenableBuilder<int>(
+                                  valueListenable:
+                                      PendingSyncService.instance.pendingCount,
+                                  builder: (context, count, _) {
+                                    if (count <= 0)
+                                      return const SizedBox.shrink();
+                                    return IconButton(
+                                      tooltip: 'Offline sync ($count pending)',
+                                      onPressed: () {
+                                        Navigator.push(
+                                          context,
+                                          MaterialPageRoute(
+                                            builder: (_) =>
+                                                const SyncCenterPage(),
+                                          ),
+                                        ).then(
+                                          (_) => PendingSyncService.instance
+                                              .refreshCount(),
+                                        );
+                                      },
+                                      icon: Badge(
+                                        label: Text('$count'),
+                                        backgroundColor: AppStyle.primaryColor,
+                                        child: Icon(
+                                          HugeIcons.strokeRoundedCloudUpload,
+                                          color: isDark
+                                              ? Colors.white70
+                                              : Colors.black54,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                                CompanySelectorWidget(
+                                  onCompanyChanged: () async {
+                                    if (!context.mounted) return;
+                                    final provider = context
+                                        .read<CompanyProvider>();
+                                    final companyName =
+                                        provider.selectedCompany?['name']
+                                            ?.toString() ??
+                                        'company';
+                                    bloc.add(RefreshUserProfile());
+                                    CompanyRefreshBus.notify();
+
+                                    CustomSnackbar.showSuccess(
+                                      context,
+                                      'Switched to $companyName',
+                                    );
+                                  },
+                                ),
+                                Container(
+                                  margin: const EdgeInsets.only(right: 8),
+                                  child: IconButton(
+                                    icon: OdooAvatar(
+                                      key: ValueKey(
+                                        'avatar_${state.profilePicBytes != null ? "image" : "placeholder"}',
+                                      ),
+                                      imageBytes: state.profilePicBytes,
+                                      size: 32,
+                                      iconSize: 18,
+                                      borderRadius: BorderRadius.circular(16),
+                                      placeholderColor: isDark
+                                          ? Colors.grey[800]
+                                          : Colors.grey[300],
+                                      iconColor: isDark
+                                          ? Colors.white70
+                                          : Colors.black54,
+                                    ),
+                                    onPressed: () async {
+                                      await Navigator.push(
+                                        context,
+                                        PageRouteBuilder(
+                                          pageBuilder: (_, __, ___) =>
+                                              Configuration(
+                                                profileImageBytes:
+                                                    state.profilePicBytes,
+                                                userName: state.userName,
+                                                mail: state.mail,
+                                              ),
+                                          transitionDuration: const Duration(
+                                            milliseconds: 300,
+                                          ),
+                                          reverseTransitionDuration:
+                                              const Duration(milliseconds: 300),
+                                          transitionsBuilder:
+                                              (
+                                                context,
+                                                animation,
+                                                secondaryAnimation,
+                                                child,
+                                              ) {
+                                                return FadeTransition(
+                                                  opacity: animation,
+                                                  child: child,
+                                                );
+                                              },
+                                        ),
+                                      ).then((_) {
+                                        bloc.add(RefreshUserProfile());
+                                      });
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+
+                  body: Column(
+                    children: [
+                      if (!state.isServerReachable)
+                        _OfflineBanner(
+                          onRetry: () => bloc.add(RefreshUserProfile()),
+                        ),
+                      Expanded(
+                        child: state.isLoading
+                            ? const SizedBox.expand()
+                            : IndexedStack(
+                                index: state.currentIndex,
+                                children: state.pages
+                                    .map<Widget>(
+                                      (p) =>
+                                          p['route'] as Widget? ??
+                                          const SizedBox.shrink(),
+                                    )
+                                    .toList(),
+                              ),
                       ),
-                    )
-                    .toList(),
-              ),
-            ),
+                    ],
+                  ),
+
+                  bottomNavigationBar: DashboardBottomNavBar(
+                    currentIndex: state.currentIndex,
+                    pages: state.pages,
+                    onTap: (index) {
+                      context.read<DashboardBloc>().add(ChangeTab(index));
+                    },
+                  ),
+                ),
+              );
+            },
           );
         },
+      ),
+    );
+  }
+}
+
+/// Slim banner shown at the top of Dashboard body when the server is unreachable.
+///
+/// Provides a visible offline indicator without blocking any screen content.
+/// Tapping "Retry" triggers a profile refresh which re-checks connectivity.
+class _OfflineBanner extends StatelessWidget {
+  final VoidCallback onRetry;
+
+  const _OfflineBanner({required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Material(
+      color: isDark ? const Color(0xFF3A2A00) : const Color(0xFFFFF3CD),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+        child: Row(
+          children: [
+            Icon(
+              HugeIcons.strokeRoundedLocationOffline01,
+              size: 16,
+              color: isDark ? Colors.orange[300] : Colors.orange[800],
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Server unreachable — running in offline mode',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: isDark ? Colors.orange[200] : Colors.orange[900],
+                ),
+              ),
+            ),
+            GestureDetector(
+              onTap: onRetry,
+              child: Text(
+                'Retry',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: isDark ? Colors.orange[300] : Colors.orange[800],
+                  decoration: TextDecoration.underline,
+                  decorationColor: isDark
+                      ? Colors.orange[300]
+                      : Colors.orange[800],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

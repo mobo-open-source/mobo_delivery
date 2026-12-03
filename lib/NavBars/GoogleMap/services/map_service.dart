@@ -1,113 +1,84 @@
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:ui';
 import 'package:audioplayers/audioplayers.dart';
-import 'package:flutter/material.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:http/http.dart' as http;
+import 'package:latlong2/latlong.dart';
 
-/// Utility service for Google Maps-related operations in the route visualization flow.
+/// Utility service for Mapbox-related operations in the route visualization flow.
 ///
 /// Responsibilities:
-///   - Create custom navigation marker (blue dot)
-///   - Place Autocomplete suggestions & geocoding (lat/lng from place name)
-///   - Polyline decoding from Google Directions API
+///   - Place autocomplete suggestions & geocoding via Mapbox Geocoding API
+///   - Polyline decoding (Google-compatible format returned by Mapbox Directions API)
 ///   - Bearing calculation, distance utilities (point-to-point, point-to-segment/polyline)
 ///   - Audio feedback for reaching stops or going off-route
-///   - Human-readable duration formatting
+///   - Human-readable duration and distance formatting
 ///
-/// All Google Maps API calls require a valid API key (fetched from Odoo).
+/// All Mapbox API calls require a valid public access token.
 class MapService {
   final AudioPlayer audioPlayer = AudioPlayer();
 
-  /// Creates a custom circular blue dot marker with semi-transparent background glow.
-  ///
-  /// Used as the live navigation position indicator.
-  /// Opacity can be adjusted dynamically (e.g. pulsing effect).
-  ///
-  /// Returns a [BitmapDescriptor] ready to use in GoogleMap markers.
-  Future<BitmapDescriptor> createBlueDotMarker(double opacity) async {
-    final PictureRecorder pictureRecorder = PictureRecorder();
-    final Canvas canvas = Canvas(pictureRecorder);
-
-    final Paint backgroundPaint = Paint()
-      ..color = Colors.green[700]!.withOpacity(0.2)
-      ..style = PaintingStyle.fill;
-
-    const double backgroundRadius = 60.0;
-    canvas.drawCircle(
-      Offset(backgroundRadius, backgroundRadius),
-      backgroundRadius,
-      backgroundPaint,
-    );
-
-    final Paint paint = Paint()
-      ..color = Colors.green[700]!.withOpacity(opacity)
-      ..style = PaintingStyle.fill;
-
-    const double radius = 20.0;
-    canvas.drawCircle(
-      Offset(backgroundRadius, backgroundRadius),
-      radius,
-      paint,
-    );
-
-    final img = await pictureRecorder.endRecording().toImage(
-      (backgroundRadius * 2).toInt(),
-      (backgroundRadius * 2).toInt(),
-    );
-    final data = await img.toByteData(format: ImageByteFormat.png);
-    return BitmapDescriptor.fromBytes(data!.buffer.asUint8List());
-  }
-
-  /// Fetches place autocomplete suggestions from Google Places API.
+  /// Fetches place autocomplete suggestions from Mapbox Geocoding API.
   ///
   /// Used in search fields for source and stop locations.
-  /// Returns a list of place description strings (e.g. "Kochi, Kerala, India").
+  /// Returns a list of human-readable place name strings.
   ///
   /// Returns empty list on error or invalid response.
-  Future<List<String>> fetchSuggestions(String input, String apiKey) async {
-    final String url =
-        'https://maps.googleapis.com/maps/api/place/autocomplete/json?input=$input&key=$apiKey';
+  Future<List<String>> fetchSuggestions(
+    String input,
+    String accessToken,
+  ) async {
+    if (input.trim().isEmpty) return [];
+    final encoded = Uri.encodeComponent(input);
+    final url =
+        'https://api.mapbox.com/geocoding/v5/mapbox.places/$encoded.json'
+        '?autocomplete=true&access_token=$accessToken';
 
-    final response = await http.get(Uri.parse(url));
-    final json = jsonDecode(response.body);
-
-    if (json['status'] == 'OK') {
-      return List<String>.from(
-        json['predictions'].map((p) => p['description']),
-      );
-    } else {
-      return [];
-    }
+    try {
+      final response = await http.get(Uri.parse(url));
+      final json = jsonDecode(response.body);
+      if (json['features'] != null) {
+        return List<String>.from(
+          (json['features'] as List).map((f) => f['place_name'] as String),
+        );
+      }
+    } catch (_) {}
+    return [];
   }
 
-  /// Converts a place name/description to geographic coordinates (LatLng).
+  /// Converts a place name/description to geographic coordinates ([LatLng]).
   ///
-  /// Uses Google Geocoding API to resolve address → latitude/longitude.
+  /// Uses Mapbox Geocoding API to resolve address → latitude/longitude.
+  /// Note: Mapbox returns coordinates as [longitude, latitude].
+  ///
   /// Returns `null` if no results or API error.
-  Future<LatLng?> getLatLngFromPlace(String placeDescription, String apiKey) async {
-    final geocodeUrl =
-        'https://maps.googleapis.com/maps/api/geocode/json?address=${Uri.encodeComponent(placeDescription)}&key=$apiKey';
+  Future<LatLng?> getLatLngFromPlace(
+    String placeDescription,
+    String accessToken,
+  ) async {
+    final encoded = Uri.encodeComponent(placeDescription);
+    final url =
+        'https://api.mapbox.com/geocoding/v5/mapbox.places/$encoded.json'
+        '?access_token=$accessToken';
 
-    final response = await http.get(Uri.parse(geocodeUrl));
-    final json = jsonDecode(response.body);
-
-    if (json['status'] == 'OK' && json['results'].isNotEmpty) {
-      final location = json['results'][0]['geometry']['location'];
-      return LatLng(location['lat'], location['lng']);
-    } else {
-      return null;
-    }
+    try {
+      final response = await http.get(Uri.parse(url));
+      final json = jsonDecode(response.body);
+      if (json['features'] != null && (json['features'] as List).isNotEmpty) {
+        final center = json['features'][0]['center'] as List;
+        return LatLng(center[1] as double, center[0] as double);
+      }
+    } catch (_) {}
+    return null;
   }
 
-  /// Decodes Google Maps polyline string into a list of LatLng points.
+  /// Decodes a Google-compatible encoded polyline string into a list of [LatLng] points.
   ///
-  /// Used to convert the `overview_polyline.points` from Directions API response
-  /// into drawable points for the route Polyline overlay.
+  /// Mapbox Directions API returns the same polyline encoding format when
+  /// `geometries=polyline` is requested.
   List<LatLng> decodePolyline(String encoded) {
-    List<LatLng> polyline = [];
-    int index = 0, len = encoded.length;
+    final List<LatLng> polyline = [];
+    int index = 0;
+    final int len = encoded.length;
     int lat = 0, lng = 0;
 
     while (index < len) {
@@ -117,7 +88,7 @@ class MapService {
         result |= (b & 0x1f) << shift;
         shift += 5;
       } while (b >= 0x20);
-      int dlat = ((result & 1) != 0 ? ~(result >> 1) : (result >> 1));
+      final int dlat = ((result & 1) != 0 ? ~(result >> 1) : (result >> 1));
       lat += dlat;
 
       shift = 0;
@@ -127,7 +98,7 @@ class MapService {
         result |= (b & 0x1f) << shift;
         shift += 5;
       } while (b >= 0x20);
-      int dlng = ((result & 1) != 0 ? ~(result >> 1) : (result >> 1));
+      final int dlng = ((result & 1) != 0 ? ~(result >> 1) : (result >> 1));
       lng += dlng;
 
       polyline.add(LatLng(lat / 1E5, lng / 1E5));
@@ -136,7 +107,7 @@ class MapService {
     return polyline;
   }
 
-  /// Calculates the initial bearing (heading in degrees) from start to end point.
+  /// Calculates the initial bearing (heading in degrees) from [start] to [end].
   ///
   /// Used to rotate the navigation marker to face the direction of travel.
   /// Returns value in range [0, 360).
@@ -147,29 +118,28 @@ class MapService {
     final lon2 = math.pi * end.longitude / 180.0;
 
     final dLon = lon2 - lon1;
-
     final y = math.sin(dLon) * math.cos(lat2);
     final x =
         math.cos(lat1) * math.sin(lat2) -
-            math.sin(lat1) * math.cos(lat2) * math.cos(dLon);
+        math.sin(lat1) * math.cos(lat2) * math.cos(dLon);
 
     final bearing = math.atan2(y, x);
     return (bearing * 180 / math.pi + 360) % 360;
   }
 
-  /// Computes the shortest distance from a point to any segment of the polyline.
+  /// Computes the shortest distance from [point] to any segment of [polyline].
   ///
   /// Useful for off-route detection (if distance > threshold → recalculate route).
   double distanceToPolyline(LatLng point, List<LatLng> polyline) {
     double minDistance = double.infinity;
     for (int i = 0; i < polyline.length - 1; i++) {
       final distance = distanceToSegment(point, polyline[i], polyline[i + 1]);
-      minDistance = math.min(minDistance, distance);
+      if (distance < minDistance) minDistance = distance;
     }
     return minDistance;
   }
 
-  /// Calculates perpendicular distance from point `p` to line segment `a`-`b`.
+  /// Calculates the perpendicular distance from point [p] to line segment [a]–[b].
   ///
   /// Returns distance in **meters** (approximate using 111 km per degree).
   double distanceToSegment(LatLng p, LatLng a, LatLng b) {
@@ -186,11 +156,10 @@ class MapService {
     final double D = y2 - y1;
 
     final double dot = A * C + B * D;
-    final double len_sq = C * C + D * D;
-    final double param = len_sq != 0 ? dot / len_sq : -1;
+    final double lenSq = C * C + D * D;
+    final double param = lenSq != 0 ? dot / lenSq : -1;
 
     double xx, yy;
-
     if (param < 0) {
       xx = x1;
       yy = y1;
@@ -207,7 +176,7 @@ class MapService {
     return math.sqrt(dx * dx + dy * dy) * 111000;
   }
 
-  /// Haversine formula: great-circle distance between two LatLng points.
+  /// Haversine formula: great-circle distance between two [LatLng] points.
   ///
   /// Returns distance in **meters**.
   double distanceBetweenPoints(LatLng a, LatLng b) {
@@ -219,25 +188,25 @@ class MapService {
 
     final aSin =
         math.sin(deltaLat / 2) * math.sin(deltaLat / 2) +
-            math.cos(lat1) *
-                math.cos(lat2) *
-                math.sin(deltaLon / 2) *
-                math.sin(deltaLon / 2);
+        math.cos(lat1) *
+            math.cos(lat2) *
+            math.sin(deltaLon / 2) *
+            math.sin(deltaLon / 2);
     final c = 2 * math.atan2(math.sqrt(aSin), math.sqrt(1 - aSin));
     return R * c;
   }
 
-  /// Plays a sound when user reaches a stop (within ~50 meters).
+  /// Plays a sound when the user reaches a stop (within ~50 meters).
   Future<void> playReachPointSound() async {
     await audioPlayer.setSource(AssetSource('stop_alert.wav'));
   }
 
-  /// Plays alert sound when user deviates significantly from the route.
+  /// Plays an alert sound when the user deviates significantly from the route.
   Future<void> playWrongPathSound() async {
     await audioPlayer.setSource(AssetSource('wrong_alert.wav'));
   }
 
-  /// Formats total seconds into human-readable duration (e.g. "2 hr 15 min").
+  /// Formats total [seconds] into a human-readable duration (e.g. "2 hr 15 min").
   ///
   /// Omits hours if zero; always shows minutes.
   String formatDuration(int seconds) {
@@ -247,5 +216,13 @@ class MapService {
       return '$hours hr $minutes min';
     }
     return '$minutes min';
+  }
+
+  /// Formats [meters] into a human-readable distance string (e.g. "1.4 km", "850 m").
+  String formatDistance(double meters) {
+    if (meters >= 1000) {
+      return '${(meters / 1000).toStringAsFixed(1)} km';
+    }
+    return '${meters.toInt()} m';
   }
 }

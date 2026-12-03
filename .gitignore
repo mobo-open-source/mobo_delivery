@@ -59,3 +59,13 @@ macos/Runner.xcodeproj/xcuserdata/
 # ================== SYMBOLS ==================
 app.*.symbols
 app.*.map.json
+
+# ================== ENV ==================
+.env
+
+# ================== TOOLS ==================
+.claude/
+devtools_options.yaml
+*.code-workspace
+check_elf_alignment.sh
+coverage/

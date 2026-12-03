@@ -12,10 +12,7 @@ class UserModel extends Equatable {
   final int id;
   final String name;
 
-  const UserModel({
-    required this.id,
-    required this.name,
-  });
+  const UserModel({required this.id, required this.name});
 
   /// Creates a `UserModel` instance from Odoo `search_read` response data.
   ///
@@ -29,8 +26,8 @@ class UserModel extends Equatable {
   /// Throws if `id` or `name` are missing or have incorrect type.
   factory UserModel.fromJson(Map<String, dynamic> json) {
     return UserModel(
-      id: json['id'] as int,
-      name: json['name'] as String,
+      id: json['id'] as int? ?? 0,
+      name: (json['display_name'] ?? json['name'] ?? '') as String,
     );
   }
 

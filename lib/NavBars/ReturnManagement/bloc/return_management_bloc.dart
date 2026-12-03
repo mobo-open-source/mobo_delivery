@@ -1,6 +1,7 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
+import '../../../shared/utils/globals.dart';
+import '../../../shared/utils/odoo_error_message.dart';
 import '../services/odoo_return_service.dart';
-import '../../Pickings/PickingFormPage/services/hive_service.dart';
 import 'return_management_event.dart';
 import 'return_management_state.dart';
 
@@ -19,24 +20,19 @@ import 'return_management_state.dart';
 class ReturnManagementBloc
     extends Bloc<ReturnManagementEvent, ReturnManagementState> {
   final OdooReturnManagementService odooService;
-  final HiveService hiveService;
 
-  ReturnManagementBloc(this.odooService, this.hiveService)
+  ReturnManagementBloc(this.odooService)
     : super(const ReturnManagementState()) {
     on<InitializeReturnManagement>(_onInitialize);
     on<FetchStockPickings>(_onFetchStockPickings);
-    on<CreateReturn>(_onCreateReturn);
     on<HighlightPicking>(_onHighlightPicking);
 
-    // Search is handled inline (debounced in UI) but triggers fetch
     on<SearchPickings>((event, emit) async {
       try {
-        // Count matching items (used for pagination total)
         final filteredCount = await odooService.StockCount(
           searchText: event.query,
         );
 
-        // Client-side filter for instant feedback (while fetching full page)
         final filtered = state.pickings.where((p) {
           final name = p['name']?.toString().toLowerCase() ?? '';
           final location = (p['partner_id'] != null && p['partner_id'] is List)
@@ -46,7 +42,6 @@ class ReturnManagementBloc
           return name.contains(searchLower) || location.contains(searchLower);
         }).toList();
 
-        // Adjust displayed count based on page size
         final displayedCount =
             filteredCount > OdooReturnManagementService.itemsPerPage
             ? filtered.length.clamp(0, OdooReturnManagementService.itemsPerPage)
@@ -61,7 +56,6 @@ class ReturnManagementBloc
           ),
         );
 
-        // Trigger full paginated fetch with search applied
         add(
           FetchStockPickings(
             0,
@@ -71,7 +65,11 @@ class ReturnManagementBloc
           ),
         );
       } catch (e) {
-        emit(state.copyWith(error: 'Failed to apply search: $e'));
+        emit(
+          state.copyWith(
+            error: 'Failed to apply search: ${briefOdooMessage(e)}',
+          ),
+        );
       }
     });
   }
@@ -84,25 +82,8 @@ class ReturnManagementBloc
     try {
       emit(state.copyWith(isLoading: true));
 
-      // Ensure Odoo client & Hive are ready
-      odooService.initializeClient();
-      await hiveService.initialize();
+      await odooService.initializeClient();
 
-      // Load cached returns first for instant offline UX
-      final hivePickings = await hiveService.getReturnPickings();
-      int totalCount = await hiveService.getTotalCount();
-      if (hivePickings.isNotEmpty) {
-        emit(
-          state.copyWith(
-            pickings: hivePickings.map((p) => p.toJson()).toList(),
-            displayedCount: hivePickings.length,
-            isFetchingMore: false,
-            totalCount: totalCount,
-          ),
-        );
-      }
-
-      // Fetch fresh data (will update cache if online)
       add(FetchStockPickings(0));
     } catch (e) {
       emit(
@@ -121,28 +102,23 @@ class ReturnManagementBloc
     Emitter<ReturnManagementState> emit,
   ) async {
     try {
-      emit(
-        state.copyWith(isFetchingMore: true),
-      );
+      if (event.currentPage == 0) {
+        emit(state.copyWith(isLoading: true));
+      } else {
+        emit(state.copyWith(isFetchingMore: true));
+      }
 
-      // Get total count for pagination UI
       final count = await odooService.StockCount(
         searchText: event.searchText,
         filters: event.filters,
       );
-      await hiveService.saveTotalCount(count);
 
-      // Fetch current page
       final items = await odooService.fetchStockPickings(
         event.currentPage,
         searchText: event.searchText,
         filters: event.filters,
       );
-      if (items.isNotEmpty) {
-        await hiveService.saveReturnPickings(items);
-      }
 
-      // Apply client-side search filter for instant UI feedback
       final searchLower = event.searchText?.toLowerCase() ?? '';
       final filtered = searchLower.isNotEmpty
           ? items.where((p) {
@@ -156,7 +132,6 @@ class ReturnManagementBloc
             }).toList()
           : items;
 
-      // Build grouped data if grouping is active
       Map<String, List<Map<String, dynamic>>> grouped = {};
       Map<String, bool> expanded = {};
 
@@ -169,26 +144,28 @@ class ReturnManagementBloc
         }
       }
 
-      // Calculate new displayed count (handles pagination append/prepend)
       final newDisplayedCount = event.currentPage == 0
-          ? filtered
-                .length
+          ? filtered.length
           : event.currentPage > state.currentPage
-          ? state.displayedCount +
-                filtered
-                    .length
+          ? state.displayedCount + filtered.length
           : state.displayedCount - (state.filteredPickings.length);
+
+      final unsupported = odooService.unsupportedFilters;
 
       emit(
         state.copyWith(
+          error: unsupported.isEmpty
+              ? null
+              : 'This Odoo server does not support one of the selected '
+                    'filters. Showing unfiltered results.',
           pickings: items,
           filteredPickings: filtered,
           isLoading: false,
           isFetchingMore: false,
           searchText: event.searchText,
           currentPage: event.currentPage,
-          totalCount: count ?? 0,
-          displayedCount: newDisplayedCount.clamp(0, count ?? 0),
+          totalCount: count,
+          displayedCount: newDisplayedCount.clamp(0, count),
           filters: event.filters ?? [],
           groupBy: event.groupBy,
           groupedPickings: grouped,
@@ -200,7 +177,7 @@ class ReturnManagementBloc
         state.copyWith(
           isFetchingMore: false,
           isLoading: false,
-          error: 'Failed to fetch stock pickings: $e',
+          error: 'Failed to fetch stock pickings: ${briefOdooMessage(e)}',
         ),
       );
     }
@@ -211,44 +188,26 @@ class ReturnManagementBloc
     return text[0].toUpperCase() + text.substring(1).toLowerCase();
   }
 
-  /// Helper to generate group key based on selected field
+  /// Helper to generate group key based on selected field.
+  ///
+  /// Everything goes through [cleanOdooValue]: an empty Odoo field arrives as
+  /// `false` rather than null, so a `??` fallback would let the literal
+  /// "false" through as a group heading. It also unwraps the `[id, name]`
+  /// pair a many2one arrives as, and collapses one that is empty.
   String _getGroupKey(Map<String, dynamic> item, String field) {
     final value = item[field];
 
     if (field == 'state') {
-      return capitalizeFirstLetter(value) ?? value ?? 'Unknown';
-    }
-    if (field == 'partner_id' && value is List && value.length > 1) {
-      return value[1].toString();
+      return capitalizeFirstLetter(cleanOdooValue(value, fallback: 'Unknown'));
     }
     if (field == 'origin') {
-      return value?.toString() ?? 'No Source';
+      return cleanOdooValue(value, fallback: 'No Source');
     }
-    if (field == 'picking_type_id' && value is List && value.length > 1) {
-      return value[1].toString();
-    }
-    return value?.toString() ?? 'Unknown';
+    return cleanOdooValue(value, fallback: 'Unknown');
   }
 
-  /// Creates a new return picking from selected move lines
-  Future<void> _onCreateReturn(
-    CreateReturn event,
-    Emitter<ReturnManagementState> emit,
-  ) async {
-    try {
-      await odooService.createReturn(event.pickingId, event.returnLines);
-
-      // Refresh current page to show updated list
-      add(FetchStockPickings(state.currentPage));
-
-      // Highlight the new return briefly
-      add(HighlightPicking(event.pickingId));
-
-    } catch (e) {
-      emit(state.copyWith(error: 'Failed to create return: $e'));
-    }
-  }
-
+  /// Creates a new return picking from selected move lines. Errors are
+  /// surfaced via `state.error` for the UI to show.
   /// Temporarily highlights a picking (e.g. after return creation)
   Future<void> _onHighlightPicking(
     HighlightPicking event,
@@ -256,6 +215,6 @@ class ReturnManagementBloc
   ) async {
     emit(state.copyWith(highlightedPickingId: event.pickingId));
     await Future.delayed(const Duration(seconds: 2));
-    emit(state.copyWith(highlightedPickingId: null));
+    emit(state.copyWith(clearHighlightedPickingId: true));
   }
 }

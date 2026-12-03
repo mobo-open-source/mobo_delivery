@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../Dashboard/screens/dashboard/pages/dashboard.dart';
-import '../../core/providers/motion_provider.dart';
+import '../../core/company/session/company_session_manager.dart';
+import '../../shared/widgets/snackbar.dart';
 import '../models/auth_model.dart';
-import '../services/auth_service.dart';
+import '../services/app_install_check.dart';
 import '../services/storage_service.dart';
+import '../views/app_lock_screen.dart';
 import '../views/get_started_screen.dart';
 import '../views/login_screen.dart';
 
@@ -20,14 +21,10 @@ import '../views/login_screen.dart';
 /// This class acts as a bridge between storage, auth services, and UI navigation
 /// and is typically used right after app launch (e.g. in splash screen or main).
 class AuthController {
-  final AuthService _authService;
   final StorageService _storageService;
 
-  AuthController({
-    required AuthService authService,
-    required StorageService storageService,
-  })  : _authService = authService,
-        _storageService = storageService;
+  AuthController({required StorageService storageService})
+    : _storageService = storageService;
 
   /// Checks whether the user is currently logged in and if biometric auth is enabled.
   ///
@@ -51,15 +48,32 @@ class AuthController {
   /// - `useLocalAuth`: whether biometric/PIN authentication is required
   ///
   /// This method should be called early in the app lifecycle (e.g. after splash screen).
-  Future<void> handleAuthentication(BuildContext context, AuthModel authModel) async {
+  ///
+  /// A saved session is re-checked: if Inventory was uninstalled or this
+  /// account lost access to it, the session is cleared. An unreachable server
+  /// changes nothing.
+  Future<void> handleAuthentication(
+    BuildContext context,
+    AuthModel authModel,
+  ) async {
     if (authModel.isLoggedIn) {
+      final problem = await AppInstallCheck().storedSessionProblem();
+      if (problem != null) {
+        await CompanySessionManager.clearSessionData();
+        if (!context.mounted) return;
+        CustomSnackbar.showError(
+          context,
+          problem == AccessCheckStatus.noInventoryAccess
+              ? 'Your access to Inventory has been removed. Please sign in again.'
+              : 'The Inventory app is no longer installed on this database.',
+        );
+        await _navigateToLogin(context);
+        return;
+      }
+      if (!context.mounted) return;
+
       if (authModel.useLocalAuth) {
-        final authResult = await _authService.authenticateWithBiometrics();
-        if (authResult == AuthenticationResult.success || authResult == AuthenticationResult.unavailable) {
-          await _navigateToDashboard(context);
-        } else {
-          await _navigateToLogin(context);
-        }
+        await _navigateToAppLock(context);
       } else {
         await _navigateToDashboard(context);
       }
@@ -68,27 +82,40 @@ class AuthController {
     }
   }
 
+  /// Shows the biometric lock over the stored session.
+  ///
+  /// The screen owns the retry: a failed prompt must not fall through to the
+  /// sign-in screen, because the session behind the lock is still valid.
+  Future<void> _navigateToAppLock(BuildContext context) async {
+    Navigator.pushReplacement(
+      context,
+      PageRouteBuilder(
+        pageBuilder: (context, animation, secondaryAnimation) => AppLockScreen(
+          onAuthenticationSuccess: () => _navigateToDashboard(context),
+        ),
+        transitionDuration: const Duration(milliseconds: 300),
+        reverseTransitionDuration: const Duration(milliseconds: 300),
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          return FadeTransition(opacity: animation, child: child);
+        },
+      ),
+    );
+  }
+
   /// Navigates to the main Dashboard screen with a fade transition.
   ///
   /// Features:
   /// • Uses PageRouteBuilder for custom transition control
-  /// • Respects user's motion reduction preference (from MotionProvider)
   /// • Replaces current route (no back stack to auth screens)
   Future<void> _navigateToDashboard(BuildContext context) async {
-    final motionProvider = Provider.of<MotionProvider>(context, listen: false);
-
     Navigator.pushReplacement(
       context,
       PageRouteBuilder(
-        pageBuilder: (context, animation, secondaryAnimation) => const Dashboard(),
-        transitionDuration: motionProvider.reduceMotion
-            ? Duration.zero
-            : const Duration(milliseconds: 300),
-        reverseTransitionDuration: motionProvider.reduceMotion
-            ? Duration.zero
-            : const Duration(milliseconds: 300),
+        pageBuilder: (context, animation, secondaryAnimation) =>
+            const Dashboard(),
+        transitionDuration: const Duration(milliseconds: 300),
+        reverseTransitionDuration: const Duration(milliseconds: 300),
         transitionsBuilder: (context, animation, secondaryAnimation, child) {
-          if (motionProvider.reduceMotion) return child;
           return FadeTransition(opacity: animation, child: child);
         },
       ),
@@ -104,40 +131,30 @@ class AuthController {
   ///
   /// Also uses fade transition and respects motion reduction setting.
   Future<void> _navigateToLogin(BuildContext context) async {
-    final motionProvider = Provider.of<MotionProvider>(context, listen: false);
     final prefs = await SharedPreferences.getInstance();
-    bool isGetStarted = prefs.getBool('hasSeenGetStarted')?? false;
-    if(isGetStarted) {
+    bool isGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
+    if (isGetStarted) {
       Navigator.pushReplacement(
         context,
         PageRouteBuilder(
-          pageBuilder: (context, animation, secondaryAnimation) => LoginScreen(),
-          transitionDuration: motionProvider.reduceMotion
-              ? Duration.zero
-              : const Duration(milliseconds: 300),
-          reverseTransitionDuration: motionProvider.reduceMotion
-              ? Duration.zero
-              : const Duration(milliseconds: 300),
+          pageBuilder: (context, animation, secondaryAnimation) =>
+              LoginScreen(),
+          transitionDuration: const Duration(milliseconds: 300),
+          reverseTransitionDuration: const Duration(milliseconds: 300),
           transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            if (motionProvider.reduceMotion) return child;
             return FadeTransition(opacity: animation, child: child);
           },
         ),
       );
-    }else{
+    } else {
       Navigator.pushReplacement(
         context,
         PageRouteBuilder(
-          pageBuilder: (context, animation,
-              secondaryAnimation) => const GetStartedScreen(),
-          transitionDuration: motionProvider.reduceMotion
-              ? Duration.zero
-              : const Duration(milliseconds: 300),
-          reverseTransitionDuration: motionProvider.reduceMotion
-              ? Duration.zero
-              : const Duration(milliseconds: 300),
+          pageBuilder: (context, animation, secondaryAnimation) =>
+              const GetStartedScreen(),
+          transitionDuration: const Duration(milliseconds: 300),
+          reverseTransitionDuration: const Duration(milliseconds: 300),
           transitionsBuilder: (context, animation, secondaryAnimation, child) {
-            if (motionProvider.reduceMotion) return child;
             return FadeTransition(opacity: animation, child: child);
           },
         ),

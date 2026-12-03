@@ -1,4 +1,5 @@
 import 'package:hive_ce/hive.dart';
+import '../../../../shared/utils/odoo_version.dart';
 
 part 'product.g.dart';
 
@@ -26,30 +27,46 @@ class Product {
   @HiveField(2)
   final int uom_id;
 
-  Product({required this.id, required this.name, required this.uom_id});
+  /// Product thumbnail (Odoo `image_1920`) as a base64 string. Non-persistent
+  /// (not annotated for Hive) — populated only when products are loaded fresh
+  /// from Odoo; falls back to `null` for cached-only loads.
+  final String? imageBase64;
 
-  /// Creates a `Product` instance from Odoo JSON response (search_read result)
+  Product({
+    required this.id,
+    required this.name,
+    required this.uom_id,
+    this.imageBase64,
+  });
+
+  /// Product name with the leading `[SKU]` prefix stripped, e.g.
+  /// `[CONS_89957] Bolt` → `Bolt`.
   ///
-  /// Handles safe parsing with fallbacks:
-  /// - `id`: defaults to 0
-  /// - `name`: defaults to empty string
-  /// - `uom_id`: extracts ID from many2one list `[id, name]` or defaults to 0
-  ///
-  /// Expected minimal JSON shape:
-  /// ```json
-  /// {
-  ///   "id": 8923,
-  ///   "name": "USB-C Cable 2m",
-  ///   "uom_id": [1, "Units"]
-  /// }
-  /// ```
+  /// Not for pickers: two products can share a name, and the SKU is the only
+  /// thing telling them apart, so anything a user chooses from shows [name].
+  /// This is for the move description written back to Odoo.
+  String get cleanName => name.replaceAll(RegExp(r'^\[.*?\]\s*'), '');
+
+  /// Creates a `Product` instance from Odoo JSON. Prefers `display_name`
+  /// over `name` so variants render with their attribute suffix.
   factory Product.fromJson(Map<String, dynamic> json) {
+    String pickName(dynamic v) =>
+        (v is String && v.isNotEmpty && v.toLowerCase() != 'false') ? v : '';
+    final displayName = pickName(json['display_name']);
+    final rawName = pickName(json['name']);
+    final image = odooBinaryContent(json['image_1920']);
     return Product(
       id: json['id'] ?? 0,
-      name: json['name'] ?? '',
-      uom_id: (json['uom_id'] != null && json['uom_id'] is List && json['uom_id'].isNotEmpty)
+      name: displayName.isNotEmpty ? displayName : rawName,
+      uom_id:
+          (json['uom_id'] != null &&
+              json['uom_id'] is List &&
+              json['uom_id'].isNotEmpty)
           ? json['uom_id'][0] as int
           : 0,
+      imageBase64: (image is String && image.isNotEmpty && image != 'false')
+          ? image
+          : null,
     );
   }
 
@@ -60,10 +77,6 @@ class Product {
   /// • Preparing data for dropdowns or other serialization
   /// • Debugging or logging
   Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'name': name,
-      'uom_id': uom_id,
-    };
+    return {'id': id, 'name': name, 'uom_id': uom_id};
   }
 }

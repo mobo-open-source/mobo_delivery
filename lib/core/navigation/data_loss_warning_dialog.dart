@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 
 import '../../shared/utils/globals.dart';
+import '../../shared/widgets/buttons/mobo_button.dart';
 
 /// Dialog shown when user is about to lose unsaved data.
 ///
@@ -37,11 +38,14 @@ class DataLossWarningDialog extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     /// Primary color adapts for dark mode contrast
-    final primaryColor = isDark ? Colors.white : AppStyle.primaryColor;
+    final primaryColor = AppStyle.accentOn(
+      isDark ? Brightness.dark : Brightness.light,
+    );
 
     return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       backgroundColor: isDark ? Colors.grey[900] : Colors.white,
+      surfaceTintColor: Colors.transparent,
       child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
@@ -61,6 +65,7 @@ class DataLossWarningDialog extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 20),
+
             /// Title Text
             Text(
               title,
@@ -71,6 +76,7 @@ class DataLossWarningDialog extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 12),
+
             /// Message Text
             Text(
               message,
@@ -81,54 +87,24 @@ class DataLossWarningDialog extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
+
             /// Action Buttons Row
             Row(
               children: [
                 /// Cancel Button (Stay / Keep Editing)
                 Expanded(
-                  child: TextButton(
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                        side: BorderSide(
-                          color: isDark ? Colors.grey[600]! : Colors.grey[300]!,
-                        ),
-                      ),
-                    ),
+                  child: MoboButton.secondary(
+                    label: cancelText,
                     onPressed: () => Navigator.pop(context, false),
-                    child: Text(
-                      cancelText,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                        color: isDark ? Colors.grey[300]! : Colors.grey[700]!,
-                      ),
-                    ),
                   ),
                 ),
                 const SizedBox(width: 12),
+
                 /// Confirm Button (Leave / Discard)
                 Expanded(
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: primaryColor,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
+                  child: MoboButton.primary(
+                    label: confirmText,
                     onPressed: () => Navigator.pop(context, true),
-                    child: Text(
-                      confirmText,
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: isDark ? Colors.black : Colors.white,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
                   ),
                 ),
               ],
@@ -158,6 +134,7 @@ class DataLossWarningDialog extends StatelessWidget {
   }) {
     return showDialog<bool>(
       context: context,
+
       /// Prevents closing dialog by tapping outside
       barrierDismissible: false,
       builder: (_) => DataLossWarningDialog(

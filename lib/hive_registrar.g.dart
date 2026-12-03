@@ -2,10 +2,8 @@
 // Do not modify
 // Check in to version control
 
-import 'package:hive_ce/hive_ce.dart';
-import 'package:odoo_delivery_app/Dashboard/models/profile.dart';
+import 'package:hive_ce/hive.dart';
 import 'package:odoo_delivery_app/NavBars/Pickings/CreateNewPicking/models/Hive/pending_creates.dart';
-import 'package:odoo_delivery_app/NavBars/Pickings/PickingFormPage/models/move_line.dart';
 import 'package:odoo_delivery_app/NavBars/Pickings/PickingFormPage/models/operation_type.dart';
 import 'package:odoo_delivery_app/NavBars/Pickings/PickingFormPage/models/partner.dart';
 import 'package:odoo_delivery_app/NavBars/Pickings/PickingFormPage/models/partner_details.dart';
@@ -21,7 +19,6 @@ import 'package:odoo_delivery_app/NavBars/Pickings/PickingListPage/models/pickin
 
 extension HiveRegistrar on HiveInterface {
   void registerAdapters() {
-    registerAdapter(MoveLineAdapter());
     registerAdapter(OperationTypeAdapter());
     registerAdapter(PartnerAdapter());
     registerAdapter(PartnerDetailsAdapter());
@@ -32,7 +29,6 @@ extension HiveRegistrar on HiveInterface {
     registerAdapter(PickingFormAdapter());
     registerAdapter(ProductAdapter());
     registerAdapter(ProductUpdatesAdapter());
-    registerAdapter(ProfileAdapter());
     registerAdapter(ReturnPickingAdapter());
     registerAdapter(StockMoveAdapter());
     registerAdapter(UserAdapter());
@@ -41,7 +37,6 @@ extension HiveRegistrar on HiveInterface {
 
 extension IsolatedHiveRegistrar on IsolatedHiveInterface {
   void registerAdapters() {
-    registerAdapter(MoveLineAdapter());
     registerAdapter(OperationTypeAdapter());
     registerAdapter(PartnerAdapter());
     registerAdapter(PartnerDetailsAdapter());
@@ -52,7 +47,6 @@ extension IsolatedHiveRegistrar on IsolatedHiveInterface {
     registerAdapter(PickingFormAdapter());
     registerAdapter(ProductAdapter());
     registerAdapter(ProductUpdatesAdapter());
-    registerAdapter(ProfileAdapter());
     registerAdapter(ReturnPickingAdapter());
     registerAdapter(StockMoveAdapter());
     registerAdapter(UserAdapter());

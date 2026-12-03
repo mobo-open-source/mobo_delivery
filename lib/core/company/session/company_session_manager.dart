@@ -1,13 +1,38 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/material.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../LoginPage/models/session_model.dart';
 import '../../../LoginPage/services/auth_service.dart';
 import '../../../LoginPage/services/storage_service.dart';
+import '../../security/self_signed.dart';
+import '../../session/database_expiry.dart';
 import '../../security/secure_storage_service.dart';
 import '../services/connectivity_service.dart';
+import '../../../shared/utils/server_url_utils.dart';
+import '../../../shared/widgets/loaders/loading_widget.dart';
+import '../../../NavBars/Pickings/PickingFormPage/services/hive_service.dart';
+
+/// The session could not be recovered: re-authentication failed, or the call
+/// still failed as an auth error after a successful one.
+///
+/// This is the *only* condition that should sign a user out. A single request
+/// seeing a session error is not evidence of anything — the first request to
+/// hit one triggers a re-login, and re-logging in rotates the Odoo session id,
+/// so every other request already in flight fails exactly the same way. Acting
+/// on that directly is what logged people out mid-use.
+class SessionUnrecoverableException implements Exception {
+  final String message;
+
+  const SessionUnrecoverableException([
+    this.message = 'Your session has expired. Please sign in again.',
+  ]);
+
+  @override
+  String toString() => message;
+}
 
 /// Central manager for Odoo session lifecycle and RPC safety handling.
 ///
@@ -21,14 +46,41 @@ class CompanySessionManager {
   static OdooClient? _client;
   static SessionModel? _cachedSession;
 
-  /// Prevents parallel refresh calls.
-  static bool _isRefreshing = false;
+  /// Holds the in-flight refresh future so concurrent callers can await the
+  /// actual result instead of falling back to the stale `isLoggedIn` flag.
+  static Future<bool>? _refreshFuture;
 
   /// Last successful authentication time.
   static DateTime? _lastAuthTime;
 
+  /// Bumped every time the session is successfully re-authenticated.
+  ///
+  /// Re-authenticating rotates the Odoo session id, so every request already
+  /// in flight fails as session-expired. Without a way to tell "the session
+  /// died" from "somebody just replaced it", each of those failures would
+  /// start a re-authentication of its own, rotating the session again and
+  /// stranding the next batch — a loop that ends in a spurious logout.
+  /// Comparing this counter tells a caller its failure was already answered,
+  /// so it retries on the new session instead of rotating it again.
+  static int _sessionGeneration = 0;
+
   /// Duration for which cached client/session is considered valid.
   static const Duration _sessionCacheValidDuration = Duration(minutes: 5);
+
+  /// Whether the current company selection has been checked against the
+  /// companies this user actually has, during this run.
+  ///
+  /// The persisted selection cannot be trusted on its own: `companyId` falls
+  /// back to a hardcoded `1` when nothing was stored, and
+  /// `allowed_company_ids` is only ever written when non-empty, so a list
+  /// belonging to a previously signed-in account survives indefinitely.
+  /// Sending an unvalidated selection makes Odoo reject *every* request with
+  /// "Access to unauthorized or invalid companies."
+  ///
+  /// So nothing is sent until [updateCompanySelection] reports a selection
+  /// that `CompanyProvider` has confirmed against the server. Odoo then
+  /// falls back to the user's own companies, which are valid by definition.
+  static bool _companyContextValidated = false;
 
   /// Optional listener for session updates (UI refresh / state sync).
   static Function(SessionModel)? _onSessionUpdated;
@@ -38,17 +90,60 @@ class CompanySessionManager {
     _onSessionUpdated = callback;
   }
 
-  /// Detects whether an error is authentication/session related.
-  static bool _isAuthError(Object e) {
+  /// Whether Odoo itself said the session is gone. odoo_rpc raises
+  /// [OdooSessionExpiredException] for JSON-RPC error code 100 and for nothing
+  /// else, so this is the one signal that proves the login is dead.
+  static bool _isSessionExpiredError(Object e) {
+    if (e is OdooSessionExpiredException) return true;
     final errorStr = e.toString().toLowerCase();
-    return errorStr.contains('401') ||
+    return errorStr.contains('session expired') ||
+        errorStr.contains('invalid session');
+  }
+
+  /// Failures a lost session can produce but so can plenty else: an HTML page
+  /// where JSON was expected (a proxy or gateway error, a captive portal, a
+  /// login redirect — odoo_rpc decodes the body without looking at the status,
+  /// so all of these surface as a [FormatException]), or a 401/403. Each earns
+  /// one re-login attempt; none of them alone is proof the session died.
+  static bool _mightBeSessionLoss(Object e) {
+    if (_isInvalidCompanyContext(e)) return false;
+    final errorStr = e.toString().toLowerCase();
+    return e is FormatException ||
+        errorStr.contains('formatexception') ||
+        errorStr.contains('unexpected character') ||
+        errorStr.contains('<html') ||
+        errorStr.contains('<!doctype html') ||
+        errorStr.contains('401') ||
         errorStr.contains('unauthorized') ||
         errorStr.contains('access denied') ||
-        errorStr.contains('invalid session') ||
-        errorStr.contains('session expired') ||
         errorStr.contains('authentication') ||
         errorStr.contains('forbidden') ||
         errorStr.contains('403');
+  }
+
+  /// Open add-account / switch-account screens. While any is open, a session
+  /// loss reported by a screen still mounted underneath is not acted on: that
+  /// flow is about to replace or restore the session itself, and a logout
+  /// fired from a page the user has already left would tear it down mid-way.
+  static int _accountFlowDepth = 0;
+
+  static void beginAccountFlow() => _accountFlowDepth++;
+
+  static void endAccountFlow() {
+    if (_accountFlowDepth > 0) _accountFlowDepth--;
+  }
+
+  static bool _isLoggingOut = false;
+
+  /// Where a screen hands a [SessionUnrecoverableException] it caught, instead
+  /// of calling [logout] itself. Screens stay mounted under whatever is pushed
+  /// on top of them, so a request that started on one can fail after the user
+  /// has moved on; this is the single place that decides whether that ends
+  /// the session.
+  static Future<void> onSessionLost(BuildContext context) async {
+    if (_accountFlowDepth > 0) return;
+    if (!context.mounted) return;
+    await logout(context);
   }
 
   /// Forces reload of session from SharedPreferences.
@@ -97,6 +192,7 @@ class CompanySessionManager {
       companyId: prefs.getInt('companyId'),
       companyName: prefs.getString('company_name'),
       isSystem: prefs.getBool('isSystem') ?? false,
+      isPortal: prefs.getBool('isPortal') ?? false,
       version: prefs.getInt('version'),
       allowedCompanyIds: allowedCompanyIds,
     );
@@ -135,6 +231,7 @@ class CompanySessionManager {
     /// Persist session basics.
     await prefs.setBool('isLoggedIn', true);
     await prefs.setString('url', url);
+    await prefs.setString('selectedDatabase', database);
     await prefs.setString('database', database);
     await prefs.setString('sessionId', sessionId);
 
@@ -175,9 +272,10 @@ class CompanySessionManager {
       allowedCompanies: [],
     );
 
-    /// Reset old client before creating new one.
-    _client?.close();
-    _client = OdooClient(url, sessionId: odooSession);
+    /// Reset old client before creating new one. Dropped, not closed: the
+    /// transport behind every OdooClient is the shared `ioClient`, so closing
+    /// one would break every other caller.
+    _client = OdooClient(url, sessionId: odooSession, httpClient: ioClient);
 
     /// Cache session locally.
     _cachedSession = SessionModel(
@@ -207,20 +305,7 @@ class CompanySessionManager {
     session_Id,
     bool autoLoadCompanies = true,
   }) async {
-    /// Ensure URL contains protocol.
-    String normalizedUrl = serverUrl.trim();
-    if (!normalizedUrl.startsWith('http://') &&
-        !normalizedUrl.startsWith('https://')) {
-      normalizedUrl = 'https://$normalizedUrl';
-    }
-
-    try {
-      /// Validate connectivity before login attempt.
-      await ConnectivityService.instance.ensureInternetOrThrow();
-      await ConnectivityService.instance.ensureServerReachable(normalizedUrl);
-    } catch (e) {
-      rethrow;
-    }
+    final normalizedUrl = normalizeServerUrl(serverUrl);
 
     final authService = AuthService();
     final SessionModel? sessionModel = await authService.authenticateOdoo(
@@ -233,6 +318,23 @@ class CompanySessionManager {
 
     if (sessionModel == null) return false;
 
+    // Checked before anything is persisted, so an expired database never
+    // reaches a stored session the rest of the app would trust.
+    if (await DatabaseExpiry.isExpired(
+      serverUrl: normalizedUrl,
+      sessionId: sessionModel.sessionId,
+    )) {
+      throw const DatabaseExpiredException();
+    }
+
+    /// Persist password securely for auto-refresh
+    await SecureStorageService().savePassword(
+      url: normalizedUrl,
+      database: database,
+      username: userLogin,
+      password: password,
+    );
+
     /// Persist session & login state.
     final storage = StorageService();
     await storage.saveSession(sessionModel);
@@ -244,7 +346,10 @@ class CompanySessionManager {
 
     /// Recreate Odoo client using stored values.
     final prefs = await SharedPreferences.getInstance();
-    final db = prefs.getString('database') ?? '';
+    final db =
+        prefs.getString('selectedDatabase') ??
+        prefs.getString('database') ??
+        '';
     final sessionId = prefs.getString('sessionId') ?? '';
     final serverVersion = prefs.getString('serverVersion') ?? '';
     final userLang = prefs.getString('userLang') ?? '';
@@ -268,10 +373,15 @@ class CompanySessionManager {
       companyId: prefs.getInt('companyId') ?? 1,
       allowedCompanies: allowedCompanies,
     );
-    _client?.close();
+    // Dropped, not closed: the transport behind every OdooClient is the
+    // shared `ioClient`, so closing one would break every other caller.
     _client = null;
 
-    _client = OdooClient(normalizedUrl, sessionId: session);
+    _client = OdooClient(
+      normalizedUrl,
+      sessionId: session,
+      httpClient: ioClient,
+    );
     _cachedSession = sessionModel;
     _lastAuthTime = DateTime.now();
 
@@ -284,10 +394,13 @@ class CompanySessionManager {
   /// Clears cached session and client instance.
   static Future<void> clearSessionCache() async {
     _cachedSession = null;
-    _client?.close();
+    // Dropped, not closed: the transport behind every OdooClient is the
+    // shared `ioClient`, so closing one would break every other caller.
     _client = null;
     _lastAuthTime = null;
-    _isRefreshing = false;
+    _refreshFuture = null;
+
+    _companyContextValidated = false;
   }
 
   /// Restores session for selected company context.
@@ -321,7 +434,10 @@ class CompanySessionManager {
       );
 
       final prefs = await SharedPreferences.getInstance();
-      final db = prefs.getString('database') ?? '';
+      final db =
+          prefs.getString('selectedDatabase') ??
+          prefs.getString('database') ??
+          '';
       final sessionId = prefs.getString('sessionId') ?? '';
       final serverVersion = prefs.getString('serverVersion') ?? '';
       final userLang = prefs.getString('userLang') ?? '';
@@ -346,7 +462,11 @@ class CompanySessionManager {
         allowedCompanies: allowedCompanies,
       );
 
-      final OdooClient client = OdooClient(url, sessionId: odooSession);
+      final OdooClient client = OdooClient(
+        url,
+        sessionId: odooSession,
+        httpClient: ioClient,
+      );
       await StorageService().saveSession(updatedSession);
 
       _client = client;
@@ -388,6 +508,9 @@ class CompanySessionManager {
 
     await StorageService().saveSession(updated);
     _cachedSession = updated;
+
+    _companyContextValidated = true;
+
     _onSessionUpdated?.call(updated);
   }
 
@@ -503,36 +626,74 @@ class CompanySessionManager {
           : await getSelectedAllowedCompanyIds();
     }
 
-    if (selectedCompany != null) {
+    if (selectedCompany != null && _companyContextValidated) {
       ctx['company_id'] = selectedCompany;
 
-      List<int> finalAllowed = [...(allowed ?? [])];
-      if (!finalAllowed.contains(selectedCompany)) {
-        finalAllowed.add(selectedCompany);
-      }
-
-      ctx['allowed_company_ids'] = <int>{...finalAllowed}.toList();
+      final rest = {...allowed}..remove(selectedCompany);
+      ctx['allowed_company_ids'] = <int>[selectedCompany, ...rest];
     }
 
     kwargs['context'] = ctx;
     map['kwargs'] = kwargs;
 
-    return callWithSession((client) => client.callKw(map));
+    try {
+      return await callWithSession((client) => client.callKw(map));
+    } catch (e) {
+      if (!_isInvalidCompanyContext(e)) rethrow;
+
+      _companyContextValidated = false;
+      _cachedSession = null;
+      final retryCtx = Map<String, dynamic>.from(ctx)
+        ..remove('company_id')
+        ..remove('allowed_company_ids');
+      final retryKwargs = Map<String, dynamic>.from(kwargs)
+        ..['context'] = retryCtx;
+      final retryMap = Map<String, dynamic>.from(map)..['kwargs'] = retryKwargs;
+
+      return await callWithSession((client) => client.callKw(retryMap));
+    }
+  }
+
+  /// Whether Odoo rejected the request's company context rather than the
+  /// request itself — raised by `env.companies` when `allowed_company_ids`
+  /// names a company this user cannot access.
+  static bool _isInvalidCompanyContext(Object e) {
+    return e.toString().toLowerCase().contains(
+      'unauthorized or invalid companies',
+    );
   }
 
   /// Refreshes session using stored credentials from secure storage.
+  ///
+  /// Concurrent callers share the same in-flight refresh future so they all
+  /// receive the actual outcome (not the stale `isLoggedIn` flag). This
+  /// prevents a race where one caller would win the refresh while others
+  /// returned `true` prematurely and then retried with a stale client.
   static Future<bool> refreshSession() async {
-    if (_isRefreshing) {
-      await Future.delayed(const Duration(milliseconds: 500));
-      return await isSessionValid();
+    if (_refreshFuture != null) {
+      return _refreshFuture!;
     }
-    _isRefreshing = true;
+    _refreshFuture = _performRefresh();
+    try {
+      final refreshed = await _refreshFuture!;
+      if (refreshed) _sessionGeneration++;
+      return refreshed;
+    } finally {
+      _refreshFuture = null;
+    }
+  }
+
+  /// Internal refresh implementation. Always returns a definitive result.
+  static Future<bool> _performRefresh() async {
     try {
       final current = await getCurrentSession();
       if (current == null) return false;
 
       final prefs = await SharedPreferences.getInstance();
-      final database = prefs.getString('database') ?? '';
+      final database =
+          prefs.getString('selectedDatabase') ??
+          prefs.getString('database') ??
+          '';
       final url = prefs.getString('url') ?? '';
       final userLogin = current.userLogin ?? '';
 
@@ -547,16 +708,14 @@ class CompanySessionManager {
         return false;
       }
 
-      if (password.isEmpty) return false;
-
       return await loginAndSaveSession(
         serverUrl: url,
         database: database,
         userLogin: userLogin,
         password: password,
       );
-    } finally {
-      _isRefreshing = false;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -568,7 +727,8 @@ class CompanySessionManager {
 
     final String? rawSessionId = prefs.getString('odoo_session_id_raw');
     final String? url = prefs.getString('url');
-    final String? database = prefs.getString('database');
+    final String? database =
+        prefs.getString('selectedDatabase') ?? prefs.getString('database');
 
     if (rawSessionId == null || rawSessionId.isEmpty) {
       return;
@@ -603,11 +763,12 @@ class CompanySessionManager {
       allowedCompanies: [],
     );
 
-    _client?.close();
+    // Dropped, not closed: the transport behind every OdooClient is the
+    // shared `ioClient`, so closing one would break every other caller.
     _client = null;
 
     try {
-      _client = OdooClient(url, sessionId: odooSession);
+      _client = OdooClient(url, sessionId: odooSession, httpClient: ioClient);
 
       _cachedSession = SessionModel(
         sessionId: cleanSessionId,
@@ -654,67 +815,107 @@ class CompanySessionManager {
       return _client!;
     }
 
-    try {
-      await ConnectivityService.instance.ensureInternetOrThrow();
-      await ConnectivityService.instance.ensureServerReachable(url);
+    final db =
+        prefs.getString('selectedDatabase') ??
+        prefs.getString('database') ??
+        '';
+    final sessionId = prefs.getString('sessionId') ?? '';
+    final serverVersion = prefs.getString('serverVersion') ?? '';
+    final userLang = prefs.getString('userLang') ?? '';
+    final allowedCompaniesStringList =
+        prefs.getStringList('allowedCompanies') ?? [];
 
-      final prefs = await SharedPreferences.getInstance();
-      final db = prefs.getString('database') ?? '';
-      final sessionId = prefs.getString('sessionId') ?? '';
-      final serverVersion = prefs.getString('serverVersion') ?? '';
-      final userLang = prefs.getString('userLang') ?? '';
-      final allowedCompaniesStringList =
-          prefs.getStringList('allowedCompanies') ?? [];
+    final allowedCompanies = allowedCompaniesStringList
+        .map((jsonString) => Company.fromJson(jsonDecode(jsonString)))
+        .toList();
+    final odooSession = OdooSession(
+      id: sessionId,
+      userId: prefs.getInt('userId') ?? 0,
+      partnerId: prefs.getInt('partnerId') ?? 0,
+      userLogin: prefs.getString('userLogin') ?? '',
+      userName: prefs.getString('userName') ?? '',
+      userLang: userLang,
+      userTz: '',
+      isSystem: prefs.getBool('isSystem') ?? false,
+      dbName: db,
+      serverVersion: serverVersion,
+      companyId: prefs.getInt('companyId') ?? 1,
+      allowedCompanies: allowedCompanies,
+    );
 
-      final allowedCompanies = allowedCompaniesStringList
-          .map((jsonString) => Company.fromJson(jsonDecode(jsonString)))
-          .toList();
-      final session = OdooSession(
-        id: sessionId,
-        userId: prefs.getInt('userId') ?? 0,
-        partnerId: prefs.getInt('partnerId') ?? 0,
-        userLogin: prefs.getString('userLogin') ?? '',
-        userName: prefs.getString('userName') ?? '',
-        userLang: userLang,
-        userTz: '',
-        isSystem: prefs.getBool('isSystem') ?? false,
-        dbName: db,
-        serverVersion: serverVersion,
-        companyId: prefs.getInt('companyId') ?? 1,
-        allowedCompanies: allowedCompanies,
-      );
+    final client = OdooClient(
+      url,
+      sessionId: odooSession,
+      httpClient: ioClient,
+    );
 
-      final client = OdooClient(url, sessionId: session);
+    _client = client;
+    _lastAuthTime = DateTime.now();
+    return client;
+  }
 
-      _client = client;
-      _lastAuthTime = DateTime.now();
-      return client;
-    } on NoInternetException {
-      final client = OdooClient(url);
-      _client = client;
-      return client;
-    } on ServerUnreachableException {
-      final client = OdooClient(url);
-      _client = client;
-      return client;
-    }
+  /// Detects an exception that looks like it came from a dead/reset
+  /// connection rather than a genuinely unreachable server — the kind
+  /// `_client`'s cached, pooled keep-alive socket produces once it's gone
+  /// stale (e.g. after the app sits backgrounded, or during a dev hot
+  /// reload's edit-save gap) while still inside its 5-minute cache window.
+  static bool _looksLikeStaleConnection(Object e) {
+    final s = e.toString().toLowerCase();
+    return s.contains('socketexception') ||
+        s.contains('clientexception') ||
+        s.contains('connection closed') ||
+        s.contains('connection reset') ||
+        s.contains('connection refused') ||
+        s.contains('failed to connect') ||
+        s.contains('connection failed') ||
+        s.contains('broken pipe');
   }
 
   /// Executes RPC call with automatic session recovery.
+  ///
+  /// Only Odoo's own "session expired" ends the session. An HTML page or a 403
+  /// that a fresh login cannot get past is the server, or something in front
+  /// of it, failing, and is rethrown instead of signing the user out.
   static Future<T> callWithSession<T>(
     Future<T> Function(OdooClient client) action,
   ) async {
+    final generation = _sessionGeneration;
     final client = await getClientEnsured();
+
+    Future<T> retryOnCurrentSession() async {
+      final newClient = await getClientEnsured();
+      try {
+        return await action(newClient);
+      } catch (retryError) {
+        if (_isSessionExpiredError(retryError)) {
+          throw const SessionUnrecoverableException();
+        }
+        rethrow;
+      }
+    }
+
     try {
       return await action(client);
     } catch (e) {
       if (e is NoInternetException || e is ServerUnreachableException) rethrow;
-      if (_isAuthError(e)) {
-        final refreshed = await refreshSession();
-        if (refreshed) {
-          final newClient = await getClientEnsured();
-          return await action(newClient);
+
+      final expired = _isSessionExpiredError(e);
+      if (expired || _mightBeSessionLoss(e)) {
+        if (_sessionGeneration != generation) {
+          return await retryOnCurrentSession();
         }
+
+        final refreshed = await refreshSession();
+        if (!refreshed) {
+          if (expired) throw const SessionUnrecoverableException();
+          rethrow;
+        }
+        return await retryOnCurrentSession();
+      }
+      if (_looksLikeStaleConnection(e)) {
+        _client = null;
+        final freshClient = await getClientEnsured();
+        return await action(freshClient);
       }
       rethrow;
     }
@@ -730,5 +931,123 @@ class CompanySessionManager {
     Map<String, dynamic> payload,
   ) {
     return callWithSession((client) => client.callKw(payload));
+  }
+
+  /// Clears session data and navigates to the login screen.
+  ///
+  /// A second call while one is in progress is ignored, so two screens hitting
+  /// the same dead session cannot stack two dialogs.
+  static Future<void> logout(BuildContext context) async {
+    if (_isLoggingOut) return;
+    _isLoggingOut = true;
+    try {
+      await _logout(context);
+    } finally {
+      _isLoggingOut = false;
+    }
+  }
+
+  static Future<void> _logout(BuildContext context) async {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) {
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        return PopScope(
+          canPop: false,
+          child: Dialog(
+            backgroundColor: isDark ? Colors.grey[900] : Colors.white,
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            elevation: 8,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    decoration: BoxDecoration(
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.primary.withOpacity(0.08),
+                      shape: BoxShape.circle,
+                    ),
+                    padding: const EdgeInsets.all(16),
+                    child: LoadingWidget(
+                      color: isDark
+                          ? Colors.white
+                          : Theme.of(context).colorScheme.primary,
+                      size: 50,
+                      variant: LoadingVariant.fourRotatingDots,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  Text(
+                    'Logging out...',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                      color: isDark ? Colors.white : Colors.black87,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Please wait while we process your request.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: isDark ? Colors.grey[300] : Colors.grey[700],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    await Future.delayed(const Duration(milliseconds: 500));
+
+    await clearSessionData();
+
+    await Future.delayed(const Duration(milliseconds: 100));
+
+    if (context.mounted) {
+      Navigator.of(context).pop();
+      Navigator.of(context).pushNamedAndRemoveUntil('/login', (route) => false);
+    }
+  }
+
+  /// Drops everything the signed-in session left on the device: the in-memory
+  /// caches, every Hive box, and all preferences bar the two that outlive a
+  /// session — the server list and whether onboarding was seen.
+  ///
+  /// App Lock is deliberately not among them. It is a property of the account
+  /// that turned it on, so carrying it past a sign-out hands the next person to
+  /// sign in a lock they never chose, over someone else's decision.
+  ///
+  /// Shared by [logout] and by the sign-in paths that have to undo a session
+  /// they already saved, so a rejected sign-in leaves as little behind as a
+  /// deliberate one.
+  static Future<void> clearSessionData() async {
+    await clearSessionCache();
+    try {
+      final hiveService = HiveService();
+      await hiveService.initialize();
+      await hiveService.clearAllData();
+    } catch (_) {}
+
+    final prefs = await SharedPreferences.getInstance();
+    final urlHistory = prefs.getStringList('urlHistory') ?? [];
+    final isGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
+
+    await prefs.clear();
+
+    await prefs.setStringList('urlHistory', urlHistory);
+    await prefs.setBool('hasSeenGetStarted', isGetStarted);
+    await prefs.setBool('isLoggedIn', false);
   }
 }

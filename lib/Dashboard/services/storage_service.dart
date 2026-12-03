@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../../LoginPage/models/session_model.dart';
+import '../../shared/utils/server_url_utils.dart';
 import '../../NavBars/Pickings/PickingFormPage/services/hive_service.dart';
 
 /// Central storage service for dashboard/session-related persistent data.
@@ -34,10 +36,19 @@ class DashboardStorageService {
     await prefs.setString('userLang', session.userLang ?? '');
     await prefs.setInt('partnerId', session.partnerId ?? 0);
     await prefs.setString('userTimezone', session.userTimezone ?? '');
-    await prefs.setInt('companyId', session.companyId ?? 1);
+    if (session.companyId != null) {
+      await prefs.setInt('companyId', session.companyId!);
+    } else {
+      await prefs.remove('companyId');
+    }
     await prefs.setString('company_name', session.companyName ?? '');
     await prefs.setBool('isSystem', session.isSystem);
     await prefs.setInt('version', session.version ?? 0);
+
+    await prefs.setStringList(
+      'allowed_company_ids',
+      session.allowedCompanyIds.map((id) => id.toString()).toList(),
+    );
   }
 
   /// Saves login state flags and credentials (used for auto-login / remember me).
@@ -73,7 +84,8 @@ class DashboardStorageService {
       'userLogin': prefs.getString('userLogin') ?? '',
       'userName': prefs.getString('userName') ?? '',
       'allowedCompanies': prefs.getStringList('allowedCompanies') ?? [],
-      'mapToken': prefs.getString('mapToken') ?? '',
+      'mapToken':
+          await const FlutterSecureStorage().read(key: 'mapToken') ?? '',
     };
   }
 
@@ -83,12 +95,13 @@ class DashboardStorageService {
   Future<void> clearSession() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.clear();
+    await const FlutterSecureStorage().delete(key: 'mapToken');
   }
 
   /// Saves the encrypted map token (Google Maps / Mapbox / etc.).
   Future<void> saveMapToken(String token) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('mapToken', token);
+    const storage = FlutterSecureStorage();
+    await storage.write(key: 'mapToken', value: token);
   }
 
   /// Parses JSON-encoded company list into [Company] objects.
@@ -103,33 +116,52 @@ class DashboardStorageService {
   /// Saves the latest user profile map (from Odoo) as JSON.
   Future<void> saveUserProfile(Map<String, dynamic> user) async {
     final prefs = await SharedPreferences.getInstance();
-    prefs.setString('user_profile', jsonEncode(user));
+    prefs.setString(await _userProfileKey(prefs), jsonEncode(user));
   }
 
   /// Retrieves the last cached user profile (offline fallback).
   Future<Map<String, dynamic>?> getSavedUserProfile() async {
     final prefs = await SharedPreferences.getInstance();
-    final data = prefs.getString('user_profile');
+    final data = prefs.getString(await _userProfileKey(prefs));
     if (data != null) {
       return Map<String, dynamic>.from(jsonDecode(data));
     }
     return null;
   }
 
+  /// Cache key for the profile, scoped to the database and user it belongs to.
+  ///
+  /// A single shared key hands whoever signs in next the previous account's
+  /// name and photo until their own profile loads. Falls back to the shared
+  /// key when the account isn't identifiable yet, so an early read still finds
+  /// anything written under it.
+  Future<String> _userProfileKey(SharedPreferences prefs) async {
+    final db = (prefs.getString('selectedDatabase') ?? '').replaceAll(
+      RegExp(r'[^A-Za-z0-9]'),
+      '',
+    );
+    final uid = prefs.getInt('userId');
+    if (db.isEmpty || uid == null || uid == 0) return 'user_profile';
+    return 'user_profile_${db}_$uid';
+  }
+
   static const _accountsKey = 'loggedInAccounts';
 
+  /// Identity key for a stored account, used for both upsert and removal.
+  bool _isSameAccount(Map<String, dynamic> a, Map<String, dynamic> b) {
+    return a['userLogin'] == b['userLogin'] &&
+        normalizeServerUrl(a['url']?.toString()) ==
+            normalizeServerUrl(b['url']?.toString()) &&
+        a['database'] == b['database'];
+  }
+
   /// Saves or updates an account entry (used for account switcher).
-  ///
-  /// Removes any existing entry with the same `userLogin` before adding.
-  /// Ensures 'image' key exists (even if empty).
   Future<void> saveAccount(Map<String, dynamic> account) async {
     final prefs = await SharedPreferences.getInstance();
     final accounts = await getAccounts();
 
-    accounts.removeWhere((a) =>
-    a['userLogin'] == account['userLogin'] &&
-        a['url'] == account['url'] &&
-        a['database'] == account['database']);
+    account['url'] = normalizeServerUrl(account['url']?.toString());
+    accounts.removeWhere((a) => _isSameAccount(a, account));
 
     if (!account.containsKey('image')) {
       account['image'] = '';
@@ -138,6 +170,48 @@ class DashboardStorageService {
     accounts.add(account);
 
     await prefs.setString(_accountsKey, jsonEncode(accounts));
+  }
+
+  /// Updates the cached avatar of one stored account, leaving the rest of the
+  /// entry alone. Returns whether a matching account was found.
+  ///
+  /// The account switcher paints each row from this cached `image`, so a
+  /// picture changed on the server is not visible there until it is written
+  /// here. Writing it at the moment the picture is saved — rather than
+  /// waiting for the dashboard's next profile refresh — is what makes the
+  /// new avatar show on the account the user just left.
+  ///
+  /// Both URLs are normalised before comparing. `saveAccount` normalises the
+  /// URL it stores while the session keeps whatever the user typed, so
+  /// comparing them raw misses the account on any server entered without a
+  /// scheme or with a trailing slash.
+  Future<bool> updateAccountImage({
+    required dynamic userId,
+    required String? url,
+    required String? database,
+    required String? image,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final accounts = await getAccounts();
+    final target = normalizeServerUrl(url);
+
+    var updated = false;
+    for (final account in accounts) {
+      final sameUser =
+          account['userId']?.toString() == userId?.toString();
+      final sameServer =
+          normalizeServerUrl(account['url']?.toString()) == target;
+      final sameDb = account['database'] == database;
+      if (sameUser && sameServer && sameDb) {
+        account['image'] = image ?? '';
+        updated = true;
+      }
+    }
+
+    if (updated) {
+      await prefs.setString(_accountsKey, jsonEncode(accounts));
+    }
+    return updated;
   }
 
   /// Retrieves list of saved accounts for quick switching.
@@ -163,6 +237,7 @@ class DashboardStorageService {
     await prefs.setStringList('urlHistory', urlHistory);
     await prefs.setBool('hasSeenGetStarted', hasSeenGetStarted);
 
+    await const FlutterSecureStorage().delete(key: 'mapToken');
     await _hiveService.clearAllData();
   }
 
@@ -176,12 +251,13 @@ class DashboardStorageService {
     final prefs = await SharedPreferences.getInstance();
     final accounts = await getAccounts();
 
-    accounts.removeWhere((a) =>
-    a['userLogin'] == userLogin &&
-        a['userName'] == userName &&
-        a['userId'] == userId &&
-        a['url'] == url &&
-        a['database'] == database);
+    accounts.removeWhere(
+      (a) => _isSameAccount(a, {
+        'userLogin': userLogin,
+        'url': url,
+        'database': database,
+      }),
+    );
 
     await prefs.setString(_accountsKey, jsonEncode(accounts));
   }

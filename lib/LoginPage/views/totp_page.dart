@@ -1,20 +1,22 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
-import 'package:loading_animation_widget/loading_animation_widget.dart';
+import '../../../shared/widgets/loaders/loading_widget.dart';
 import 'package:odoo_delivery_app/Dashboard/screens/dashboard/pages/dashboard.dart';
-import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../NavBars/Pickings/PickingFormPage/services/hive_service.dart';
 import '../../core/company/session/company_session_manager.dart';
-import '../../core/providers/motion_provider.dart';
+import '../../core/session/database_expiry.dart';
 import '../../shared/utils/globals.dart';
+import '../../shared/widgets/buttons/mobo_button.dart';
+import '../widgets/login_button.dart';
 import '../services/app_install_check.dart';
 import '../services/common_storage_service.dart';
+import '../../shared/utils/odoo_version.dart';
 
 /// A screen that handles Two-Factor Authentication (TOTP) for Odoo login.
 ///
@@ -51,6 +53,9 @@ class TotpPage extends StatefulWidget {
 ///   - Extracts session_id cookie on successful login
 ///   - Saves session & account data
 ///   - Checks for required modules before proceeding to Dashboard
+///
+/// The WebView is configured through `initialSettings`, not the deprecated
+/// `initialOptions`, which split values per platform and left iOS unset.
 class _TotpPageState extends State<TotpPage> {
   InAppWebViewController? _webController;
   final _totpController = TextEditingController();
@@ -62,7 +67,125 @@ class _TotpPageState extends State<TotpPage> {
   bool _credentialsInjected = false;
   String? sessionId;
   final CommonStorageService _commonStorageService = CommonStorageService();
-  final HiveService _hiveService = HiveService();
+
+  /// The scheme in use for this attempt, defaulting to `https`. Mutable
+  /// because an account without an explicit scheme on record may need the
+  /// other one tried — see [_retryWithOtherSchemeIfPossible].
+  late String _activeServerUrl;
+
+  /// Whether a same-scheme retry after a failed load has already happened,
+  /// so a server that fails under both schemes reports the failure instead
+  /// of retrying forever.
+  bool _schemeFallbackAttempted = false;
+
+  /// Safety net for the initial page load.
+  ///
+  /// Nothing on this screen clears [_loading] unless the webview reaches
+  /// `/web/login/totp` or reports an outright error. A server that simply
+  /// never finishes — a LAN instance the device cannot route to, or a login
+  /// page whose markup [_injectCredentials] does not recognise — therefore
+  /// leaves the overlay up for good, with the form dimmed and no way on.
+  /// mobo_billing carries the same timer for the same reason.
+  Timer? _loadTimeoutTimer;
+
+  /// Arms the load timeout, replacing any attempt already being timed.
+  void _startLoadTimeout() {
+    _loadTimeoutTimer?.cancel();
+    _loadTimeoutTimer = Timer(const Duration(seconds: 25), () {
+      if (!mounted || !_loading) return;
+      setState(() {
+        _loading = false;
+        _error =
+            'This is taking longer than expected. Please check your '
+            'connection and try again.';
+      });
+    });
+  }
+
+  void _cancelLoadTimeout() {
+    _loadTimeoutTimer?.cancel();
+    _loadTimeoutTimer = null;
+  }
+
+  /// [widget.serverUrl] with a scheme, so it can always be parsed as a URI.
+  ///
+  /// A saved account's URL is not guaranteed to carry one — a caller that
+  /// forwards it unmodified (as switching accounts does) can hand this
+  /// screen a bare host:port, which crashes every `WebUri(...)` call in this
+  /// file outright rather than merely failing to connect.
+  static String _withDefaultScheme(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    return 'https://$trimmed';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _activeServerUrl = _withDefaultScheme(widget.serverUrl);
+    _startLoadTimeout();
+    _clearStaleCookies();
+  }
+
+  /// Clears cookies left on this server's domain from an earlier attempt.
+  ///
+  /// Odoo issues a `session_id` cookie the moment credentials are accepted,
+  /// before the TOTP code is ever checked, and — if a prior attempt ticked
+  /// "trust this device" — a long-lived `td_id` cookie that skips the TOTP
+  /// challenge outright. Either one left over from a previous run of this
+  /// screen would let a fresh attempt look successful, or actually bypass
+  /// verification, regardless of the code just entered.
+  Future<void> _clearStaleCookies() async {
+    try {
+      await CookieManager.instance().deleteCookies(
+        url: WebUri(_activeServerUrl),
+      );
+    } catch (_) {}
+  }
+
+  /// Retries the initial page load under the other scheme, once, when the
+  /// failure looks like a transport/TLS problem rather than a genuine 404 or
+  /// similar application-level response.
+  ///
+  /// A saved account's URL may carry no scheme at all, in which case `https`
+  /// was only ever this screen's default guess — not something the account
+  /// was actually verified against. A server that only speaks plain HTTP (or
+  /// whose HTTPS Android's WebView refuses to negotiate, independently of
+  /// whether other HTTP clients in this app tolerate it) fails exactly this
+  /// way, so the other scheme is worth one try before reporting failure.
+  /// Returns `true` if a retry was started.
+  Future<bool> _retryWithOtherSchemeIfPossible(String errorDescription) async {
+    if (_schemeFallbackAttempted || !_loading) return false;
+    if (errorDescription.contains('CLEARTEXT')) return false;
+
+    final current = _activeServerUrl;
+    final String flipped;
+    if (current.startsWith('https://')) {
+      flipped = 'http://${current.substring('https://'.length)}';
+    } else if (current.startsWith('http://')) {
+      flipped = 'https://${current.substring('http://'.length)}';
+    } else {
+      return false;
+    }
+
+    _schemeFallbackAttempted = true;
+    _activeServerUrl = flipped;
+    _credentialsInjected = false;
+    _startLoadTimeout();
+
+    try {
+      await _webController?.loadUrl(
+        urlRequest: URLRequest(
+          url: WebUri('$_activeServerUrl/web/login?db=${widget.database}'),
+        ),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -77,7 +200,7 @@ class _TotpPageState extends State<TotpPage> {
                 decoration: BoxDecoration(
                   color: isDark ? Colors.grey[950] : Colors.grey[50],
                   image: DecorationImage(
-                    image: const AssetImage('assets/background.png'),
+                    image: const AssetImage('assets/images/background.png'),
                     fit: BoxFit.cover,
                     colorFilter: ColorFilter.mode(
                       isDark
@@ -97,27 +220,23 @@ class _TotpPageState extends State<TotpPage> {
               child: InAppWebView(
                 initialUrlRequest: URLRequest(
                   url: WebUri(
-                    '${widget.serverUrl}/web/login?db=${widget.database}',
+                    '$_activeServerUrl/web/login?db=${widget.database}',
                   ),
                 ),
-                initialOptions: InAppWebViewGroupOptions(
-                  crossPlatform: InAppWebViewOptions(
-                    javaScriptEnabled: true,
-                    cacheEnabled: false,
-                    clearCache: true,
-                    userAgent:
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                        "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-                  ),
-                  android: AndroidInAppWebViewOptions(
-                    useHybridComposition: true,
-                    allowContentAccess: true,
-                    allowFileAccess: true,
-                    mixedContentMode:
-                        AndroidMixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
-                    forceDark: AndroidForceDark.FORCE_DARK_AUTO,
-                    disableDefaultErrorPage: true,
-                  ),
+                initialSettings: InAppWebViewSettings(
+                  javaScriptEnabled: true,
+                  cacheEnabled: false,
+                  clearCache: true,
+                  userAgent:
+                      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+                  useHybridComposition: true,
+                  allowContentAccess: true,
+                  allowFileAccess: true,
+                  mixedContentMode:
+                      MixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
+                  forceDark: ForceDark.AUTO,
+                  disableDefaultErrorPage: true,
                 ),
                 onWebViewCreated: (controller) {
                   _webController = controller;
@@ -133,10 +252,24 @@ class _TotpPageState extends State<TotpPage> {
                   return NavigationActionPolicy.ALLOW;
                 },
 
-                onLoadError: (controller, url, code, message) {
-                },
+                onReceivedError: (controller, request, error) async {
+                  if (!mounted || _verifying) return;
 
-                onReceivedError: (controller, request, errorResponse) {
+                  if (await _retryWithOtherSchemeIfPossible(
+                    error.description,
+                  )) {
+                    return;
+                  }
+
+                  _cancelLoadTimeout();
+                  final description = error.description;
+                  setState(() {
+                    _loading = false;
+                    _error = description.contains('CLEARTEXT')
+                        ? 'This server uses plain HTTP, which the device '
+                              'blocks. Use an HTTPS address instead.'
+                        : 'Failed to load: $description';
+                  });
                 },
                 onLoadStop: (controller, url) async {
                   final urlStr = url?.toString() ?? '';
@@ -155,6 +288,7 @@ class _TotpPageState extends State<TotpPage> {
 
                   if (urlStr.contains('/web/login/totp') ||
                       urlStr.contains('totp_token')) {
+                    _cancelLoadTimeout();
                     if (mounted) {
                       setState(() {
                         _loading = false;
@@ -172,40 +306,13 @@ class _TotpPageState extends State<TotpPage> {
                           urlStr.contains('/website')) &&
                       !urlStr.contains('/login') &&
                       !urlStr.contains('/totp')) {
+                    _cancelLoadTimeout();
                     await _extractAndSaveSession();
                   }
                 },
               ),
             ),
           ),
-          Positioned(
-            top: 0,
-            left: 0,
-            child: SafeArea(
-              bottom: false,
-              child: IgnorePointer(
-                ignoring: _loading,
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    onTap: () => Navigator.of(context).pop(),
-                    borderRadius: BorderRadius.circular(32),
-                    child: Container(
-                      height: 64,
-                      width: 64,
-                      alignment: Alignment.center,
-                      child: Icon(
-                        HugeIcons.strokeRoundedArrowLeft01,
-                        color: _loading ? Colors.white54 : Colors.white,
-                        size: 24,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-
           Padding(
             padding: const EdgeInsets.all(24.0),
             child: Column(
@@ -222,12 +329,94 @@ class _TotpPageState extends State<TotpPage> {
             Container(
               color: isDark ? Colors.black54 : Colors.white70,
               child: Center(
-                child: LoadingAnimationWidget.fourRotatingDots(
+                child: LoadingWidget(
                   color: Theme.of(context).colorScheme.primary,
                   size: 60,
+                  variant: LoadingVariant.staggeredDots,
                 ),
               ),
             ),
+
+          Positioned(
+            top: 0,
+            left: 0,
+            child: SafeArea(
+              bottom: false,
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: () => Navigator.of(context).pop(),
+                  borderRadius: BorderRadius.circular(32),
+                  child: Container(
+                    height: 64,
+                    width: 64,
+                    alignment: Alignment.center,
+                    child: Icon(
+                      HugeIcons.strokeRoundedArrowLeft01,
+                      color: Colors.white,
+                      size: 24,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Displays dialog informing user they are a portal user and cannot access this app.
+  void showPortalUserDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        titlePadding: const EdgeInsets.fromLTRB(24, 32, 24, 0),
+        contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+        title: Row(
+          children: [
+            const HugeIcon(
+              icon: HugeIcons.strokeRoundedUserBlock01,
+              color: AppStyle.primaryColor,
+              size: 24,
+            ),
+            const SizedBox(width: 12),
+            Text(
+              'Access Restricted',
+              style: GoogleFonts.manrope(
+                fontWeight: FontWeight.w600,
+                fontSize: 18,
+                color: Colors.black,
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Your account is a portal user and does not have access to this delivery app. Please contact your administrator to grant the necessary permissions.',
+          style: GoogleFonts.manrope(
+            fontSize: 15,
+            color: Colors.black87,
+            height: 1.5,
+          ),
+        ),
+        actions: [
+          MoboButton.primary(
+            label: 'Back to Login',
+            borderRadius: 14,
+            onPressed: () {
+              Navigator.of(context).pop();
+              Navigator.pushNamedAndRemoveUntil(
+                context,
+                '/login',
+                (route) => false,
+              );
+            },
+          ),
         ],
       ),
     );
@@ -240,7 +429,7 @@ class _TotpPageState extends State<TotpPage> {
       barrierDismissible: false,
       builder: (context) => AlertDialog(
         backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         titlePadding: const EdgeInsets.fromLTRB(24, 32, 24, 0),
         contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
@@ -256,8 +445,8 @@ class _TotpPageState extends State<TotpPage> {
             Text(
               'Module Missing',
               style: GoogleFonts.manrope(
-                fontWeight: FontWeight.bold,
-                fontSize: 20,
+                fontWeight: FontWeight.w600,
+                fontSize: 18,
                 color: Colors.black,
               ),
             ),
@@ -272,29 +461,12 @@ class _TotpPageState extends State<TotpPage> {
           ),
         ),
         actions: [
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppStyle.primaryColor,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                elevation: 0,
-              ),
-              onPressed: () {
-                Navigator.of(context).pop();
-              },
-              child: Text(
-                'Back to Login',
-                style: GoogleFonts.manrope(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 15,
-                ),
-              ),
-            ),
+          MoboButton.primary(
+            label: 'Back to Login',
+            borderRadius: 14,
+            onPressed: () {
+              Navigator.of(context).pop();
+            },
           ),
         ],
       ),
@@ -306,11 +478,12 @@ class _TotpPageState extends State<TotpPage> {
   /// Performs these steps:
   ///   1. Validates input format (6 digits)
   ///   2. Injects code into the most likely TOTP field
-  ///   3. Checks/trusts device if checkbox exists
-  ///   4. Submits form (button click or native submit)
-  ///   5. Polls DOM for success indicators (user menu, web client)
-  ///   6. Extracts session cookie
-  ///   7. Saves session & navigates (or shows module error)
+  ///   3. Submits form (button click or native submit)
+  ///   4. Waits for the DOM to settle on a result (error banner or logged in)
+  ///   5. Asks [_saveSessionData] — the sole source of truth on whether the
+  ///      code was correct — to validate the resulting session and save it
+  ///   6. Navigates (or shows a portal/module-missing dialog) only if that
+  ///      validation succeeded
   ///
   /// Shows appropriate error messages on failure.
   Future<void> _submitTotp() async {
@@ -333,35 +506,26 @@ class _TotpPageState extends State<TotpPage> {
     try {
       await _webController!.evaluateJavascript(
         source:
-        """
+            """
   (function() {
     let input = document.querySelector(
       'input[name="totp_token"], input[autocomplete="one-time-code"], input[type="text"][maxlength="6"], input[type="number"][maxlength="6"]'
     );
     if (!input) return "totp_input_not_found";
-    
-    // Set value and dispatch full input events
+
     input.focus();
     input.value = '$totp';
     ['input', 'change', 'keydown', 'keyup', 'keypress'].forEach(eventType => {
       input.dispatchEvent(new KeyboardEvent(eventType, {key: 'Enter', bubbles: true, cancelable: true}));
     });
-    
-    // Handle trust device if present
-    const trustCheckbox = document.querySelector('input[name="trust_device"], input[type="checkbox"], [name="trust"]');
-    if (trustCheckbox && !trustCheckbox.checked) {
-      trustCheckbox.checked = true;
-      trustCheckbox.dispatchEvent(new Event('change', {bubbles: true}));
-    }
-    
-    // Submit form
+
     const form = input.closest('form') || document.querySelector('form[action*="/web/login"]');
     if (form) {
       const btn = form.querySelector('button[type="submit"], button.btn-primary, button[name="submit"], button.btn-block');
       if (btn) {
         btn.click();
       } else {
-        form.submit();  // Fallback to native submit
+        form.submit();
       }
       return "totp_submitted";
     }
@@ -373,115 +537,67 @@ class _TotpPageState extends State<TotpPage> {
       await Future.delayed(const Duration(seconds: 2));
 
       for (int i = 0; i < 20; i++) {
-        final isLoggedIn = await _webController!.evaluateJavascript(
+        final domState = await _webController!.evaluateJavascript(
           source: """
     (function() {
       const userMenu = document.querySelector('.o_user_menu, .oe_topbar_avatar, .o_apps_switcher, [data-menu="account"]');
       const webClient = document.querySelector('.o_web_client, .o_action_manager');
       const error = document.querySelector('.alert-danger, .o_error_dialog');
-      if (userMenu || webClient) return true;
       if (error) return 'error';
-      return false;
+      if (userMenu || webClient) return 'signed_in';
+      return 'pending';
     })();
     """,
         );
-        if (isLoggedIn == 'error') {
+        if (domState == 'error') {
           setState(
-                () => _error = "Invalid code or login failed. Please try again.",
+            () => _error = 'Invalid code or login failed. Please try again.',
           );
           return;
         }
+        if (domState == 'signed_in') break;
         await Future.delayed(const Duration(milliseconds: 500));
       }
 
-      await Future.delayed(const Duration(seconds: 4));
-
-      final currentUrl = await _webController!.getUrl();
-      final urlStr = currentUrl?.toString() ?? '';
-
-      final cookies = await CookieManager.instance().getCookies(
-        url: currentUrl!,
-      );
-
-      final sessionCookie = cookies.firstWhere(
-            (c) => c.name == 'session_id',
-        orElse: () => Cookie(name: '', value: ''),
-      );
-
-      if (sessionCookie.value.isEmpty) {
-        setState(() => _error = "Login failed or invalid TOTP.");
-        return;
-      }
-
-      final domSuccess = await _webController!.evaluateJavascript(
-        source: """
-      (function() {
-        const hasUserMenu = !!document.querySelector('.o_user_menu, .oe_topbar_avatar');
-        const hasWebClient = !!document.querySelector('.o_web_client');
-        return hasUserMenu || hasWebClient;
-      })();
-    """,
-      );
-
-      if (domSuccess == true ||
-          currentUrl.toString().contains('/web?') ||
-          currentUrl.toString().contains('/odoo/discuss?') ||
-          currentUrl.toString().contains('/odoo') ||
-          currentUrl.toString().contains('/odoo/apps?')) {
-        await _saveSessionData();
-      }
-
-      final isSuccess =
-          sessionCookie.value.isNotEmpty &&
-              sessionCookie.value.length > 20 &&
-              ((urlStr.contains('/web') ||
-                  (urlStr.contains('/odoo/discuss')) ||
-                  (urlStr.contains('/odoo')) ||
-                  (urlStr.contains('/odoo/apps'))) &&
-                  !urlStr.contains('/login') &&
-                  !urlStr.contains('/totp'));
-
-      if (!isSuccess) {
-        setState(() {
-          _error = 'Invalid code or login failed. Please try again.';
-        });
+      final success = await _saveSessionData();
+      if (!success) {
         return;
       }
 
       if (mounted) {
+        final currentSession = await CompanySessionManager.getCurrentSession();
+        if (currentSession != null && currentSession.isPortal) {
+          await CompanySessionManager.clearSessionData();
+          Navigator.pushNamedAndRemoveUntil(
+            context,
+            '/login',
+            (route) => false,
+          );
+          if (mounted) showPortalUserDialog(context);
+          return;
+        }
+
         final checker = AppInstallCheck();
         final isInstalled = await checker.checkRequiredModules();
 
         if (!isInstalled) {
-          final prefs = await SharedPreferences.getInstance();
-          List<String> urlHistory = prefs.getStringList('urlHistory') ?? [];
-          bool isGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
-
-          await prefs.clear();
-
-          await prefs.setStringList('urlHistory', urlHistory);
-          await prefs.setBool('hasSeenGetStarted', isGetStarted);
-
-          await _hiveService.clearAllData();
+          await CompanySessionManager.clearSessionData();
 
           Navigator.pushNamedAndRemoveUntil(
             context,
             '/login',
-                (route) => false,
+            (route) => false,
           );
           if (mounted) {
             showModuleMissingDialog(context);
           }
           return;
         } else {
-          final motion = Provider.of<MotionProvider>(context, listen: false);
           Navigator.pushReplacement(
             context,
             PageRouteBuilder(
               pageBuilder: (_, __, ___) => const Dashboard(),
-              transitionDuration: motion.reduceMotion
-                  ? Duration.zero
-                  : const Duration(milliseconds: 300),
+              transitionDuration: const Duration(milliseconds: 300),
               transitionsBuilder: (_, a, __, c) =>
                   FadeTransition(opacity: a, child: c),
             ),
@@ -536,12 +652,22 @@ class _TotpPageState extends State<TotpPage> {
     await prefs.setStringList('urlHistory', history.take(10).toList());
   }
 
-  /// Extracts session cookie, saves full session via CompanySessionManager,
-  /// stores account info, updates shared preferences flags and timestamp.
-  Future<void> _saveSessionData() async {
+  /// Validates the session Odoo issued, and if genuine, saves it.
+  ///
+  /// This is the sole authority on whether the TOTP code was correct. It
+  /// passes the cookie's `session_id` through
+  /// [CompanySessionManager.loginAndSaveSession], which resolves it against
+  /// the server (`getSessionInfo`) rather than trusting the cookie's mere
+  /// presence — Odoo issues a `session_id` cookie as soon as the password is
+  /// accepted, well before the TOTP code is checked, so an empty or
+  /// short-lived cookie is not evidence of anything. A pending or rejected
+  /// 2FA session fails that resolution and is reported as `_error` here;
+  /// nothing above this method may override that with a weaker check of its
+  /// own.
+  Future<bool> _saveSessionData() async {
     try {
       final cookies = await CookieManager.instance().getCookies(
-        url: WebUri(widget.serverUrl),
+        url: WebUri(_activeServerUrl),
       );
 
       final sessionCookie = cookies.firstWhere(
@@ -549,69 +675,107 @@ class _TotpPageState extends State<TotpPage> {
         orElse: () => Cookie(name: '', value: ''),
       );
 
-      if (sessionCookie.value.isNotEmpty) {
-        sessionId = sessionCookie.value;
-        final success = await CompanySessionManager.loginAndSaveSession(
-          serverUrl: widget.serverUrl,
+      if (sessionCookie.value.isEmpty) {
+        setState(() {
+          _error = 'Invalid code or login failed. Please try again.';
+        });
+        return false;
+      }
+
+      sessionId = sessionCookie.value;
+      final bool success;
+      try {
+        success = await CompanySessionManager.loginAndSaveSession(
+          serverUrl: _activeServerUrl,
           database: widget.database,
           userLogin: widget.username.trim(),
           password: widget.password.trim(),
           session_Id: sessionId,
-        );
-        await _saveUrlHistory(
-          protocol: widget.protocol,
-          url: widget.serverUrl,
-          database: widget.database,
-          username: widget.password.trim(),
-        );
-        if (!success) {
-          return;
-        }
-        final session = await CompanySessionManager.getCurrentSession();
-        await _commonStorageService.saveAccount({
-          'userName': session?.userName,
-          'userLogin': session?.userLogin,
-          'userId': session?.userId,
-          'sessionId': session?.sessionId,
-          'serverVersion': session?.serverVersion,
-          'userLang': session?.userLang,
-          'partnerId': session?.partnerId,
-          'userTimezone': session?.userTimezone,
-          'companyId': session?.companyId,
-          'companyName': session?.companyName,
-          'isSystem': session?.isSystem,
-          'url': widget.serverUrl,
-          'database': widget.database,
-          'image': '',
+        ).timeout(const Duration(seconds: 20));
+      } on DatabaseExpiredException {
+        // The code was right; the database behind it is out of subscription.
+        setState(() {
+          _error = DatabaseExpiredException.message;
         });
+        return false;
+      }
 
-        final prefs = await SharedPreferences.getInstance();
-
-        await prefs.remove('logoutAction');
-
-        await prefs.setString('sessionId', sessionId!);
-        await prefs.setString('username', widget.username);
-        await prefs.setString('url', widget.serverUrl);
-        await prefs.setString('database', widget.database);
-        await prefs.setBool('logoutAction', false);
-        await prefs.setBool('isLoggedIn', true);
-        await prefs.setString('lastUsername', widget.username.trim());
-
-        await prefs.setInt(
-          'loginTimestamp',
-          DateTime.now().millisecondsSinceEpoch,
-        );
-      } else {
+      if (!success) {
         setState(() {
           _error = 'Invalid code or login failed. Please try again.';
         });
-        return;
+        return false;
       }
+
+      await _saveUrlHistory(
+        protocol: widget.protocol,
+        url: _activeServerUrl,
+        database: widget.database,
+        username: widget.password.trim(),
+      );
+
+      final session = await CompanySessionManager.getCurrentSession();
+      String profileImage = '';
+      if (session?.userId != null) {
+        try {
+          final res = await CompanySessionManager.callKwWithCompany({
+            'model': 'res.users',
+            'method': 'read',
+            'args': [
+              [session!.userId],
+              ['image_1920'],
+            ],
+            'kwargs': {},
+          });
+          if (res is List && res.isNotEmpty) {
+            final raw = odooBinaryContent((res.first as Map)['image_1920']);
+            if (raw is String && raw.isNotEmpty && raw != 'false') {
+              profileImage = raw;
+            }
+          }
+        } catch (_) {}
+      }
+      await _commonStorageService.saveAccount({
+        'userName': session?.userName,
+        'userLogin': session?.userLogin,
+        'userId': session?.userId,
+        'sessionId': session?.sessionId,
+        'serverVersion': session?.serverVersion,
+        'userLang': session?.userLang,
+        'partnerId': session?.partnerId,
+        'userTimezone': session?.userTimezone,
+        'companyId': session?.companyId,
+        'companyName': session?.companyName,
+        'isSystem': session?.isSystem,
+        'allowedCompanyIds': session?.allowedCompanyIds,
+        'url': _activeServerUrl,
+        'database': widget.database,
+        'image': profileImage,
+      });
+
+      final prefs = await SharedPreferences.getInstance();
+
+      await prefs.remove('logoutAction');
+
+      await prefs.setString('sessionId', sessionId!);
+      await prefs.setString('username', widget.username);
+      await prefs.setString('url', _activeServerUrl);
+      await prefs.setString('database', widget.database);
+      await prefs.setBool('logoutAction', false);
+      await prefs.setBool('isLoggedIn', true);
+      await prefs.setString('lastUsername', widget.username.trim());
+
+      await prefs.setInt(
+        'loginTimestamp',
+        DateTime.now().millisecondsSinceEpoch,
+      );
+
+      return true;
     } catch (e) {
       setState(() {
         _error = 'Invalid code or login failed. Please try again.';
       });
-      return;
+      return false;
     }
   }
 
@@ -715,17 +879,17 @@ class _TotpPageState extends State<TotpPage> {
         const SizedBox(height: 24),
         Text(
           'Two-factor Authentication',
-          style: GoogleFonts.montserrat(
+          style: GoogleFonts.manrope(
             fontWeight: FontWeight.w600,
             color: Colors.white,
-            fontSize: 25,
+            fontSize: 20,
           ),
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 16),
         Text(
           'To login, enter below the six-digit authentication code provided by your Authenticator app.',
-          style: GoogleFonts.montserrat(
+          style: GoogleFonts.manrope(
             fontSize: 14,
             color: Colors.white70,
             height: 1.4,
@@ -847,44 +1011,31 @@ class _TotpPageState extends State<TotpPage> {
 
           const SizedBox(height: 20),
 
-          SizedBox(
-            height: 48,
-            child: ElevatedButton(
-              onPressed: (_verifying || !_isButtonEnabled) ? null : _submitTotp,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.black,
-                foregroundColor: Colors.white,
-                disabledForegroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+          LoginButton(
+            text: 'Authenticate',
+            isLoading: _verifying,
+            loadingWidget: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  'Authenticating',
+                  style: GoogleFonts.manrope(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              child: _verifying
-                  ? Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          'Authenticating',
-                          style: GoogleFonts.manrope(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        LoadingAnimationWidget.staggeredDotsWave(
-                          color: Colors.white,
-                          size: 28,
-                        ),
-                      ],
-                    )
-                  : Text(
-                      'Authenticate',
-                      style: GoogleFonts.manrope(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                const SizedBox(width: 12),
+                const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                    color: Colors.white,
+                    strokeWidth: 2.5,
+                  ),
+                ),
+              ],
             ),
+            onPressed: (_verifying || !_isButtonEnabled) ? null : _submitTotp,
           ),
         ],
       ),
@@ -893,6 +1044,7 @@ class _TotpPageState extends State<TotpPage> {
 
   @override
   void dispose() {
+    _loadTimeoutTimer?.cancel();
     _webController?.dispose();
     _totpController.dispose();
     super.dispose();

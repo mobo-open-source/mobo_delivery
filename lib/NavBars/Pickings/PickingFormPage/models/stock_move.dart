@@ -63,16 +63,37 @@ class StockMove {
   /// Handles safe parsing with fallbacks for missing/invalid fields.
   /// Converts numeric fields to double safely.
   factory StockMove.fromJson(Map<String, dynamic> json) {
+    int? extractUomId(dynamic raw) {
+      if (raw is List && raw.isNotEmpty && raw.first is int)
+        return raw.first as int;
+      if (raw is int) return raw;
+      return null;
+    }
+
     return StockMove(
       id: json['id'] is int ? json['id'] : 0,
       productId: json['product_id'] is List ? json['product_id'] : null,
-      productUomQty: (json['product_uom_qty'] is num ? json['product_uom_qty'] : 0).toDouble(),
-      productUomId: json['product_uom_id'] is int ? json['product_uom_id'] : 0,
-      quantity: (json['quantity'] is num ? json['quantity'] : 0).toDouble(),
+      productUomQty:
+          (json['product_uom_qty'] is num ? json['product_uom_qty'] : 0)
+              .toDouble(),
+      // `product_uom` up to Odoo 19, `uom_id` from 20; `product_uom_id` is
+      // this model's own cached key, kept so Hive rows written by an older
+      // build still parse.
+      productUomId:
+          extractUomId(json['product_uom']) ??
+          extractUomId(json['uom_id']) ??
+          extractUomId(json['product_uom_id']),
+      quantity:
+          (json['quantity'] is num
+                  ? json['quantity']
+                  : (json['quantity_done'] is num ? json['quantity_done'] : 0))
+              .toDouble(),
       pickingId: json['picking_id'] is List ? json['picking_id'] : null,
       locationId: json['location_id'] is List ? json['location_id'] : null,
       lotId: json['lot_id'] is List ? json['lot_id'] : null,
-      quantityProductUom: json['quantity_product_uom'] is String ? json['quantity_product_uom'] : null,
+      quantityProductUom: json['quantity_product_uom'] is String
+          ? json['quantity_product_uom']
+          : null,
     );
   }
 

@@ -39,7 +39,7 @@ class Partner {
   factory Partner.fromJson(Map<String, dynamic> json) {
     return Partner(
       id: json['id'] ?? 0,
-      name: json['name'] ?? '',
+      name: json['display_name'] ?? json['name'] ?? '',
     );
   }
 
@@ -49,9 +49,6 @@ class Partner {
   /// - serializing for UI dropdowns
   /// - saving back to Hive or preparing data for other operations
   Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'name': name,
-    };
+    return {'id': id, 'name': name};
   }
 }

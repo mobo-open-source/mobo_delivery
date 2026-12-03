@@ -1,25 +1,24 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
-import 'package:loading_animation_widget/loading_animation_widget.dart';
-import 'package:local_auth/local_auth.dart';
 import 'package:odoo_delivery_app/LoginPage/views/reset_password.dart';
 import 'package:odoo_delivery_app/LoginPage/views/totp_page.dart';
-import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../Dashboard/screens/dashboard/pages/dashboard.dart';
 import '../../Dashboard/services/storage_service.dart';
 import '../../core/company/session/company_session_manager.dart';
-import '../../core/providers/motion_provider.dart';
+import '../../core/session/database_expiry.dart';
 import '../../shared/utils/globals.dart';
-import '../../shared/widgets/snackbar.dart';
+import '../widgets/login_button.dart';
 import '../services/app_install_check.dart';
+import '../services/auth_service.dart';
 import '../services/storage_service.dart';
+import '../../shared/utils/odoo_version.dart';
 
 /// Login screen where users enter username + password after selecting server/database.
 ///
@@ -55,77 +54,28 @@ class _CredentialsPageState extends State<CredentialsPage> {
   bool _isLoading = false;
   bool _isPasswordVisible = false;
 
+  final FocusNode _usernameFocusNode = FocusNode();
+  final FocusNode _passwordFocusNode = FocusNode();
+
   final _storageService = StorageService();
   final _dashboardStorageService = DashboardStorageService();
   String? _errorMessage;
-  bool _biometricEnabled = false;
-  final LocalAuthentication _localAuth = LocalAuthentication();
 
   @override
   void initState() {
     super.initState();
-    _loadBiometricPreference();
-  }
-
-  /// Loads whether biometric login was previously enabled by the user
-  Future<void> _loadBiometricPreference() async {
-    final prefs = await SharedPreferences.getInstance();
-    setState(() {
-      _biometricEnabled = prefs.getBool('biometricEnabled') ?? false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _usernameFocusNode.requestFocus();
     });
   }
 
-  /// Attempts biometric (Face ID / Touch ID / fingerprint) authentication.
-  ///
-  /// Returns `true` if successful, `false` otherwise (shows snackbar on failure).
-  Future<bool> _authenticateWithBiometrics() async {
-    try {
-      bool canAuthenticate =
-          await _localAuth.canCheckBiometrics ||
-          await _localAuth.isDeviceSupported();
-      if (!canAuthenticate) {
-        if (mounted) {
-          CustomSnackbar.showError(
-            context,
-            'Biometric authentication is not available on this device',
-          );
-        }
-        return false;
-      }
-
-      List<BiometricType> availableBiometrics = await _localAuth
-          .getAvailableBiometrics();
-      String biometricType = 'biometric';
-      if (Platform.isIOS && availableBiometrics.contains(BiometricType.face)) {
-        biometricType = 'Face ID';
-      } else if (availableBiometrics.contains(BiometricType.fingerprint)) {
-        biometricType = 'Touch ID';
-      }
-
-      bool authenticated = await _localAuth.authenticate(
-        localizedReason: 'Authenticate with $biometricType to log in',
-        options: const AuthenticationOptions(
-          biometricOnly: true,
-          stickyAuth: true,
-        ),
-      );
-
-      if (!authenticated && mounted) {
-        CustomSnackbar.showError(
-          context,
-          'Failed to authenticate with $biometricType',
-        );
-      }
-      return authenticated;
-    } catch (e) {
-      if (mounted) {
-        CustomSnackbar.showError(
-          context,
-          'Error during biometric authentication, please try again later',
-        );
-      }
-      return false;
-    }
+  @override
+  void dispose() {
+    _usernameController.dispose();
+    _passwordController.dispose();
+    _usernameFocusNode.dispose();
+    _passwordFocusNode.dispose();
+    super.dispose();
   }
 
   /// Saves the server + credentials to history (most recent first).
@@ -158,6 +108,153 @@ class _CredentialsPageState extends State<CredentialsPage> {
     await prefs.setStringList('urlHistory', history);
   }
 
+  /// Shows dialog informing user they are a portal user and cannot access this app.
+  void showPortalUserDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        titlePadding: const EdgeInsets.fromLTRB(24, 32, 24, 0),
+        contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+        title: Row(
+          children: [
+            const HugeIcon(
+              icon: HugeIcons.strokeRoundedUserBlock01,
+              color: AppStyle.primaryColor,
+              size: 24,
+            ),
+            const SizedBox(width: 12),
+            Text(
+              'Access Restricted',
+              style: GoogleFonts.manrope(
+                fontWeight: FontWeight.w600,
+                fontSize: 18,
+                color: Colors.black,
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Your account is a portal user and does not have access to this delivery app. Please contact your administrator to grant the necessary permissions.',
+          style: GoogleFonts.manrope(
+            fontSize: 15,
+            color: Colors.black87,
+            height: 1.5,
+          ),
+        ),
+        actions: [
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppStyle.primaryColor,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                elevation: 0,
+              ),
+              onPressed: () {
+                Navigator.of(context).pop();
+                Navigator.pushNamedAndRemoveUntil(
+                  context,
+                  '/login',
+                  (route) => false,
+                );
+              },
+              child: Text(
+                'Back to Login',
+                style: GoogleFonts.manrope(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void showInventoryAccessDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        titlePadding: const EdgeInsets.fromLTRB(24, 32, 24, 0),
+        contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 32),
+        title: Row(
+          children: [
+            const HugeIcon(
+              icon: HugeIcons.strokeRoundedUserBlock01,
+              color: AppStyle.primaryColor,
+              size: 24,
+            ),
+            const SizedBox(width: 12),
+            Text(
+              'No Inventory Access',
+              style: GoogleFonts.manrope(
+                fontWeight: FontWeight.w600,
+                fontSize: 18,
+                color: Colors.black,
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          'Your account does not have access to the Inventory app. '
+          'Ask your administrator to grant at least the "Inventory: User" '
+          'access right, then try again.',
+          style: GoogleFonts.manrope(
+            fontSize: 15,
+            color: Colors.black87,
+            height: 1.5,
+          ),
+        ),
+        actions: [
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppStyle.primaryColor,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                elevation: 0,
+              ),
+              onPressed: () {
+                Navigator.of(context).pop();
+                Navigator.pushNamedAndRemoveUntil(
+                  context,
+                  '/login',
+                  (route) => false,
+                );
+              },
+              child: Text(
+                'Back to Login',
+                style: GoogleFonts.manrope(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Shows dialog informing user that the "Inventory" module is missing.
   void showModuleMissingDialog(BuildContext context) {
     showDialog(
@@ -165,7 +262,7 @@ class _CredentialsPageState extends State<CredentialsPage> {
       barrierDismissible: false,
       builder: (context) => AlertDialog(
         backgroundColor: Colors.white,
-        surfaceTintColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         titlePadding: const EdgeInsets.fromLTRB(24, 32, 24, 0),
         contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
@@ -181,8 +278,8 @@ class _CredentialsPageState extends State<CredentialsPage> {
             Text(
               'Module Missing',
               style: GoogleFonts.manrope(
-                fontWeight: FontWeight.bold,
-                fontSize: 20,
+                fontWeight: FontWeight.w600,
+                fontSize: 18,
                 color: Colors.black,
               ),
             ),
@@ -211,6 +308,11 @@ class _CredentialsPageState extends State<CredentialsPage> {
               ),
               onPressed: () {
                 Navigator.of(context).pop();
+                Navigator.pushNamedAndRemoveUntil(
+                  context,
+                  '/login',
+                  (route) => false,
+                );
               },
               child: Text(
                 'Back to Login',
@@ -228,16 +330,16 @@ class _CredentialsPageState extends State<CredentialsPage> {
 
   /// Main login flow:
   /// 1. Validate form
-  /// 2. Biometric check (if enabled)
-  /// 3. Call Odoo login via CompanySessionManager
-  /// 4. Save session + credentials
-  /// 5. Check required modules
+  /// 2. Call Odoo login via CompanySessionManager
+  /// 3. Save session + credentials
+  /// 4. Check required modules
   /// 6. Navigate to Dashboard or show error / 2FA screen
+  ///
+  /// Module access is checked before anything is saved, so a rejected
+  /// sign-in leaves no session, URL history or saved password behind.
   Future<void> _login() async {
-    final motionProvider = Provider.of<MotionProvider>(context, listen: false);
     String baseUrl = widget.url.trim();
 
-    // Clean protocol prefix if accidentally included
     if (baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
       baseUrl = baseUrl.replaceFirst(RegExp(r'^https?://'), '');
     }
@@ -246,14 +348,6 @@ class _CredentialsPageState extends State<CredentialsPage> {
     if (widget.database == null) {
       setState(() => _errorMessage = 'Please select a database.');
       return;
-    }
-
-    // Biometric gate if user previously enabled it
-    if (_biometricEnabled) {
-      bool authenticated = await _authenticateWithBiometrics();
-      if (!authenticated) {
-        return;
-      }
     }
 
     setState(() {
@@ -267,15 +361,31 @@ class _CredentialsPageState extends State<CredentialsPage> {
         database: widget.database!,
         userLogin: _usernameController.text.trim(),
         password: _passwordController.text.trim(),
-      );
+      ).timeout(const Duration(seconds: 20));
 
       if (!success) {
         return;
       }
       final session = await CompanySessionManager.getCurrentSession();
       if (session != null) {
+        if (session.isPortal) {
+          if (mounted) showPortalUserDialog(context);
+          return;
+        }
 
-        // Save session & login state
+        final access = await AppInstallCheck().evaluateAccess();
+        if (access != AccessCheckStatus.ok) {
+          await CompanySessionManager.clearSessionData();
+          if (mounted) {
+            if (access == AccessCheckStatus.noInventoryAccess) {
+              showInventoryAccessDialog(context);
+            } else {
+              showModuleMissingDialog(context);
+            }
+          }
+          return;
+        }
+
         await _storageService.saveSession(session);
         await _storageService.saveLoginState(
           isLoggedIn: true,
@@ -283,7 +393,6 @@ class _CredentialsPageState extends State<CredentialsPage> {
           url: widget.protocol + baseUrl,
         );
 
-        // Save to URL history
         await _saveUrlHistoryWithProtocol(
           widget.protocol,
           widget.url,
@@ -292,7 +401,27 @@ class _CredentialsPageState extends State<CredentialsPage> {
           _passwordController.text.trim(),
         );
 
-        // Save minimal account info for account switcher
+        String profileImage = '';
+        if (session.userId != null) {
+          try {
+            final res = await CompanySessionManager.callKwWithCompany({
+              'model': 'res.users',
+              'method': 'read',
+              'args': [
+                [session.userId],
+                ['image_1920'],
+              ],
+              'kwargs': {},
+            });
+            if (res is List && res.isNotEmpty) {
+              final raw = odooBinaryContent((res.first as Map)['image_1920']);
+              if (raw is String && raw.isNotEmpty && raw != 'false') {
+                profileImage = raw;
+              }
+            }
+          } catch (_) {}
+        }
+
         await _dashboardStorageService.saveAccount({
           'userName': session.userName,
           'userLogin': session.userLogin,
@@ -305,42 +434,23 @@ class _CredentialsPageState extends State<CredentialsPage> {
           'companyId': session.companyId,
           'companyName': session.companyName,
           'isSystem': session.isSystem,
+          'allowedCompanyIds': session.allowedCompanyIds,
           'url': widget.protocol + baseUrl,
           'database': widget.database!,
           'password': _passwordController.text.trim(),
-          'image': '',
+          'image': profileImage,
         });
 
-        // Verify required modules are installed
-        final checker = AppInstallCheck();
-        final isInstalled = await checker.checkRequiredModules();
-
-        if (!isInstalled) {
-          Navigator.pushNamedAndRemoveUntil(
-            context,
-            '/login',
-            (route) => false,
-          );
-          if (mounted) {
-            showModuleMissingDialog(context);
-          }
-          return;
-        } else {
-          // Success → go to main dashboard with nice transition
+        if (mounted) {
           Navigator.pushReplacement(
             context,
             PageRouteBuilder(
               pageBuilder: (context, animation, secondaryAnimation) =>
                   const Dashboard(),
-              transitionDuration: motionProvider.reduceMotion
-                  ? Duration.zero
-                  : const Duration(milliseconds: 300),
-              reverseTransitionDuration: motionProvider.reduceMotion
-                  ? Duration.zero
-                  : const Duration(milliseconds: 300),
+              transitionDuration: const Duration(milliseconds: 300),
+              reverseTransitionDuration: const Duration(milliseconds: 300),
               transitionsBuilder:
                   (context, animation, secondaryAnimation, child) {
-                    if (motionProvider.reduceMotion) return child;
                     return FadeTransition(opacity: animation, child: child);
                   },
             ),
@@ -350,12 +460,7 @@ class _CredentialsPageState extends State<CredentialsPage> {
         setState(() => _errorMessage = 'Authentication failed.');
       }
     } catch (e) {
-      final errorStr = e.toString().toLowerCase();
-
-      // Special case: 2FA required
-      if (errorStr.contains('two factor') ||
-          errorStr.contains('2fa') ||
-          errorStr.contains('null')) {
+      if (e is TwoFactorRequiredException) {
         Navigator.push(
           context,
           MaterialPageRoute(
@@ -368,6 +473,11 @@ class _CredentialsPageState extends State<CredentialsPage> {
             ),
           ),
         );
+      } else if (e is DatabaseExpiredException) {
+        // Returned to the database screen rather than shown here: the only
+        // useful next step is choosing a different database, and that choice
+        // lives on the previous screen.
+        Navigator.of(context).pop(DatabaseExpiredException.message);
       } else {
         setState(() => _errorMessage = _formatLoginError(e));
       }
@@ -397,6 +507,17 @@ class _CredentialsPageState extends State<CredentialsPage> {
     } else if (errorStr.contains('database') &&
         errorStr.contains('not found')) {
       return 'Selected database is not available. Please choose a different database.';
+    } else if (errorStr.contains('failed host lookup') ||
+        errorStr.contains('nodename nor servname') ||
+        errorStr.contains('no address associated')) {
+      // Checked before the generic socket branch below. A DNS failure is a
+      // SocketException, so it matched "socket" first and told the user to
+      // check an internet connection that was working perfectly well — the
+      // address is simply wrong.
+      return 'Server not found. Please check the server address for typos.';
+    } else if (errorStr.contains('connection refused')) {
+      return 'Server is not responding. Please verify the server address and '
+          'port, and that Odoo is running.';
     } else if (errorStr.contains('network') || errorStr.contains('socket')) {
       return 'Network connection failed. Please check your internet connection.';
     } else if (errorStr.contains('timeout')) {
@@ -407,8 +528,6 @@ class _CredentialsPageState extends State<CredentialsPage> {
       return 'Server error occurred. Please try again later or contact your administrator.';
     } else if (errorStr.contains('ssl') || errorStr.contains('certificate')) {
       return 'SSL connection failed. Try using HTTP instead of HTTPS.';
-    } else if (errorStr.contains('connection refused')) {
-      return 'Server is not responding. Please verify the server URL and try again.';
     } else if (errorStr.contains('null')) {
       return '';
     } else {
@@ -419,7 +538,6 @@ class _CredentialsPageState extends State<CredentialsPage> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final motionProvider = Provider.of<MotionProvider>(context, listen: false);
     String baseUrl = widget.url.trim();
 
     if (baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
@@ -429,13 +547,12 @@ class _CredentialsPageState extends State<CredentialsPage> {
     return Scaffold(
       body: Stack(
         children: [
-          // Background with subtle image overlay
           Positioned.fill(
             child: Container(
               decoration: BoxDecoration(
                 color: isDark ? Colors.grey[950] : Colors.grey[50],
                 image: DecorationImage(
-                  image: AssetImage("assets/background.png"),
+                  image: AssetImage("assets/images/background.png"),
                   fit: BoxFit.cover,
                   colorFilter: ColorFilter.mode(
                     isDark
@@ -448,7 +565,216 @@ class _CredentialsPageState extends State<CredentialsPage> {
             ),
           ),
 
-          // Back button
+          LayoutBuilder(
+            builder: (context, viewportConstraints) {
+              return SafeArea(
+                bottom: false,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: 24.0),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight:
+                          viewportConstraints.maxHeight -
+                          MediaQuery.of(context).viewPadding.top,
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 16, bottom: 28),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Image.asset(
+                                'assets/icons/delivery-icon.png',
+                                fit: BoxFit.fitWidth,
+                                height: 30,
+                                width: 30,
+                                errorBuilder: (context, error, stackTrace) {
+                                  return Icon(
+                                    HugeIcons.strokeRoundedShippingTruck02,
+                                    color: Color(0xFFC03355),
+                                    size: 20,
+                                  );
+                                },
+                              ),
+                              SizedBox(width: 10),
+                              Text(
+                                'mobo delivery',
+                                style: const TextStyle(
+                                  fontFamily: 'Yaro',
+                                  fontWeight: FontWeight.w400,
+                                  color: Colors.white,
+                                  fontSize: 24,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 400),
+                          child: Form(
+                            key: _formKey,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'Sign In',
+                                  style: GoogleFonts.manrope(
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                    fontSize: 20,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'use proper information to continue',
+                                  style: GoogleFonts.manrope(
+                                    color: Colors.white70,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w400,
+                                  ),
+                                ),
+                                const SizedBox(height: 30),
+                                _buildInputField(
+                                  controller: _usernameController,
+                                  label: "Email",
+                                  icon: HugeIcons.strokeRoundedUser03,
+                                  focusNode: _usernameFocusNode,
+                                  textInputAction: TextInputAction.next,
+                                  onFieldSubmitted: (_) {
+                                    FocusScope.of(
+                                      context,
+                                    ).requestFocus(_passwordFocusNode);
+                                  },
+                                ),
+                                const SizedBox(height: 20),
+                                _buildInputField(
+                                  controller: _passwordController,
+                                  label: "Password",
+                                  obscure: true,
+                                  icon:
+                                      HugeIcons.strokeRoundedSquareLockPassword,
+                                  isPasswordField: true,
+                                  focusNode: _passwordFocusNode,
+                                  textInputAction: TextInputAction.done,
+                                  onFieldSubmitted: (_) {
+                                    _passwordFocusNode.unfocus();
+                                  },
+                                ),
+                                const SizedBox(height: 10),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton(
+                                    onPressed: () {
+                                      Navigator.push(
+                                        context,
+                                        PageRouteBuilder(
+                                          pageBuilder:
+                                              (
+                                                context,
+                                                animation,
+                                                secondaryAnimation,
+                                              ) => ResetPasswordScreen(
+                                                url: widget.protocol + baseUrl,
+                                                database: widget.database,
+                                              ),
+                                          transitionDuration: const Duration(
+                                            milliseconds: 300,
+                                          ),
+                                          reverseTransitionDuration:
+                                              const Duration(milliseconds: 300),
+                                          transitionsBuilder:
+                                              (
+                                                context,
+                                                animation,
+                                                secondaryAnimation,
+                                                child,
+                                              ) {
+                                                return FadeTransition(
+                                                  opacity: animation,
+                                                  child: child,
+                                                );
+                                              },
+                                        ),
+                                      );
+                                    },
+                                    style: TextButton.styleFrom(
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
+                                      ),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                    ),
+                                    child: Text(
+                                      'Forgot Password?',
+                                      style: GoogleFonts.manrope(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                        color: Colors.white70,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 20),
+                                if (_errorMessage != null) ...[
+                                  Padding(
+                                    padding: const EdgeInsets.all(8.0),
+                                    child: Text(
+                                      _errorMessage!,
+                                      style: GoogleFonts.manrope(
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(height: 20),
+                                LoginButton(
+                                  text: 'Sign In',
+                                  isLoading: _isLoading,
+                                  loadingWidget: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        'Signing In',
+                                        style: GoogleFonts.manrope(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      const SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CircularProgressIndicator(
+                                          color: Colors.white,
+                                          strokeWidth: 2.5,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  onPressed: _isLoading ? null : _login,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+
+          // Last in the Stack so it paints above the scroll view.
+          // Sitting before it, the back button was covered by the
+          // SingleChildScrollView, which swallowed every tap — visible,
+          // but impossible to press.
           Positioned(
             top: 0,
             left: 0,
@@ -457,7 +783,10 @@ class _CredentialsPageState extends State<CredentialsPage> {
               child: Material(
                 color: Colors.transparent,
                 child: InkWell(
-                  onTap: _isLoading ? null : () => Navigator.of(context).pop(),
+                  // Always enabled, matching mobo_sales. Gating it on the
+                  // loading flag left the user with no way back whenever a
+                  // request was slow or stuck, which read as a dead button.
+                  onTap: () => Navigator.of(context).pop(),
                   borderRadius: BorderRadius.circular(32),
                   child: Container(
                     height: 64,
@@ -465,206 +794,8 @@ class _CredentialsPageState extends State<CredentialsPage> {
                     alignment: Alignment.center,
                     child: Icon(
                       HugeIcons.strokeRoundedArrowLeft01,
-                      color: _isLoading ? Colors.white54 : Colors.white,
-                      size: 24,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-
-          // Logo + App name
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.only(top: 40),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Image.asset(
-                    'assets/delivery-icon.png',
-                    fit: BoxFit.fitWidth,
-                    height: 30,
-                    width: 30,
-                    errorBuilder: (context, error, stackTrace) {
-                      return Icon(
-                        Icons.delivery_dining,
-                        color: Color(0xFFC03355),
-                        size: 20,
-                      );
-                    },
-                  ),
-                  SizedBox(width: 10),
-                  Text(
-                    'mobo delivery',
-                    style: const TextStyle(
-                      fontFamily: 'Yaro',
-                      fontWeight: FontWeight.w400,
                       color: Colors.white,
-                      fontSize: 24,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // Main form content
-          Padding(
-            padding: const EdgeInsets.all(24.0),
-            child: SafeArea(
-              child: Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          'Sign In',
-                          style: GoogleFonts.montserrat(
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white,
-                            fontSize: 32,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          'use proper information to continue',
-                          style: GoogleFonts.manrope(
-                            color: Colors.white70,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w400,
-                          ),
-                        ),
-                        const SizedBox(height: 30),
-                        _buildInputField(
-                          controller: _usernameController,
-                          label: "Username",
-                          icon: HugeIcons.strokeRoundedUser03,
-                        ),
-                        const SizedBox(height: 20),
-                        _buildInputField(
-                          controller: _passwordController,
-                          label: "Password",
-                          obscure: true,
-                          icon: HugeIcons.strokeRoundedSquareLockPassword,
-                          isPasswordField: true,
-                        ),
-                        const SizedBox(height: 10),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton(
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                PageRouteBuilder(
-                                  pageBuilder:
-                                      (
-                                        context,
-                                        animation,
-                                        secondaryAnimation,
-                                      ) => ResetPasswordScreen(
-                                        url: widget.protocol + baseUrl,
-                                        database: widget.database,
-                                      ),
-                                  transitionDuration:
-                                      motionProvider.reduceMotion
-                                      ? Duration.zero
-                                      : const Duration(milliseconds: 300),
-                                  reverseTransitionDuration:
-                                      motionProvider.reduceMotion
-                                      ? Duration.zero
-                                      : const Duration(milliseconds: 300),
-                                  transitionsBuilder:
-                                      (
-                                        context,
-                                        animation,
-                                        secondaryAnimation,
-                                        child,
-                                      ) {
-                                        if (motionProvider.reduceMotion)
-                                          return child;
-                                        return FadeTransition(
-                                          opacity: animation,
-                                          child: child,
-                                        );
-                                      },
-                                ),
-                              );
-                            },
-                            style: TextButton.styleFrom(
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 4,
-                              ),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            child: Text(
-                              'Forgot Password?',
-                              style: GoogleFonts.manrope(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                                color: Colors.white70,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        if (_errorMessage != null) ...[
-                          Padding(
-                            padding: const EdgeInsets.all(8.0),
-                            child: Text(
-                              _errorMessage!,
-                              style: GoogleFonts.manrope(color: Colors.white),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 20),
-                        SizedBox(
-                          width: double.infinity,
-                          height: 50,
-                          child: ElevatedButton(
-                            onPressed: _isLoading ? null : _login,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.black,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            child: _isLoading
-                                ? Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Text(
-                                        'Signing',
-                                        style: GoogleFonts.manrope(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w600,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      LoadingAnimationWidget.staggeredDotsWave(
-                                        color: Colors.white,
-                                        size: 28,
-                                      ),
-                                    ],
-                                  )
-                                : Text(
-                                    "Sign In",
-                                    style: GoogleFonts.manrope(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                          ),
-                        ),
-                      ],
+                      size: 24,
                     ),
                   ),
                 ),
@@ -684,12 +815,19 @@ class _CredentialsPageState extends State<CredentialsPage> {
     IconData? icon,
     Function(String)? onChanged,
     bool isPasswordField = false,
+    FocusNode? focusNode,
+    TextInputAction? textInputAction,
+    Function(String)? onFieldSubmitted,
   }) {
     return AutofillGroup(
       child: TextFormField(
         controller: controller,
+        cursorColor: Colors.black,
+        focusNode: focusNode,
+        textInputAction: textInputAction,
         obscureText: isPasswordField ? !_isPasswordVisible : obscure,
         onChanged: onChanged,
+        onFieldSubmitted: onFieldSubmitted,
         validator: (value) {
           if (value == null || value.isEmpty) {
             return '$label is required';
@@ -714,8 +852,8 @@ class _CredentialsPageState extends State<CredentialsPage> {
               ? IconButton(
                   icon: Icon(
                     _isPasswordVisible
-                        ? Icons.visibility
-                        : Icons.visibility_off,
+                        ? HugeIcons.strokeRoundedView
+                        : HugeIcons.strokeRoundedViewOff,
                     color: _isPasswordVisible ? Colors.black26 : Colors.black45,
                     size: 20,
                   ),
@@ -738,7 +876,7 @@ class _CredentialsPageState extends State<CredentialsPage> {
           ),
           errorStyle: GoogleFonts.manrope(
             color: Colors.white,
-            fontWeight: FontWeight.bold,
+            fontWeight: FontWeight.w500,
           ),
         ),
       ),

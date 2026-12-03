@@ -1,11 +1,13 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/company/session/company_session_manager.dart';
+import '../../PickingFormPage/services/hive_service.dart';
 import '../models/product.dart';
 import '../models/partner.dart';
 import '../models/user.dart';
 import '../models/operation_type.dart';
+import '../../../../shared/utils/odoo_version.dart';
+import '../../../../shared/services/odoo_defaults_service.dart';
 
 /// Service class responsible for creating and managing stock pickings in Odoo
 /// through XML-RPC calls, while handling connectivity checks, data loading,
@@ -15,29 +17,16 @@ class OdooCreatePickingService {
 
   OdooCreatePickingService(this.url);
 
-  /// Checks whether the device has an active internet connection and
-  /// whether the Odoo server is reachable by performing a quick GET request
-  /// to the /web endpoint with a short timeout.
+  /// Reports whether the device has a network connection at all.
   ///
-  /// Returns `true` only if both network is available and server responds with 200 OK.
-  /// Uses SharedPreferences to retrieve the latest stored server URL.
+  /// Radio state only — see the note on the matching check in
+  /// `PickingService.checkNetworkConnectivity`: requiring `GET $url/web` to
+  /// return 200 within 5s reported "offline" on healthy connections.
   Future<bool> checkNetworkConnectivity() async {
     final prefs = await SharedPreferences.getInstance();
     url = prefs.getString('url') ?? '';
     final connectivityResult = await Connectivity().checkConnectivity();
-
-    if (connectivityResult != ConnectivityResult.none) {
-      try {
-        final response = await http
-            .get(Uri.parse('$url/web'))
-            .timeout(const Duration(seconds: 5));
-
-        return response.statusCode == 200;
-      } catch (e) {
-        return false;
-      }
-    }
-    return false;
+    return connectivityResult.any((r) => r != ConnectivityResult.none);
   }
 
   /// Loads all available products from Odoo using `product.product` model's
@@ -51,13 +40,24 @@ class OdooCreatePickingService {
         'model': 'product.product',
         'method': 'search_read',
         'args': [[]],
-        'kwargs': {},
+        'kwargs': {
+          'fields': ['id', 'display_name', 'name', 'uom_id', 'image_128'],
+        },
       });
-      return (productItems as List)
-          .map((item) => ProductModel.fromJson(item as Map<String, dynamic>))
+      final items = (productItems as List?)?.cast<Map<String, dynamic>>() ?? [];
+      if (items.isNotEmpty) {
+        await HiveService().saveProducts(items);
+        return items.map((item) => ProductModel.fromJson(item)).toList();
+      }
+      final cached = await HiveService().getProducts();
+      return cached
+          .map((p) => ProductModel(id: p.id, name: p.name, uom_id: p.uom_id))
           .toList();
-    } catch (e) {
-      return [];
+    } catch (_) {
+      final cached = await HiveService().getProducts();
+      return cached
+          .map((p) => ProductModel(id: p.id, name: p.name, uom_id: p.uom_id))
+          .toList();
     }
   }
 
@@ -72,7 +72,9 @@ class OdooCreatePickingService {
         'model': 'res.partner',
         'method': 'search_read',
         'args': [[]],
-        'kwargs': {},
+        'kwargs': {
+          'fields': ['id', 'name'],
+        },
       });
       return (partnerItems as List)
           .map((item) => PartnerModel.fromJson(item as Map<String, dynamic>))
@@ -88,11 +90,26 @@ class OdooCreatePickingService {
   /// Usually used to assign responsible users to stock pickings/operations.
   Future<List<UserModel>> loadUsers() async {
     try {
+      // Odoo's own Responsible dropdown is restricted to warehouse staff by
+      // the domain on `stock.picking.user_id`. Read without it, this list
+      // offered portal users, OdooBot and anyone else on the system — people
+      // Odoo would refuse to accept. The domain is fetched rather than
+      // written out because its field name differs between releases; a null
+      // means it could not be read, and the list falls back to unfiltered.
+      final domain =
+          await OdooDefaultsService.instance.relationDomain(
+            'stock.picking',
+            'user_id',
+          ) ??
+          const <dynamic>[];
+
       final userItems = await CompanySessionManager.callKwWithCompany({
         'model': 'res.users',
         'method': 'search_read',
-        'args': [[]],
-        'kwargs': {},
+        'args': [domain],
+        'kwargs': {
+          'fields': ['id', 'name'],
+        },
       });
       return (userItems as List)
           .map((item) => UserModel.fromJson(item as Map<String, dynamic>))
@@ -112,22 +129,48 @@ class OdooCreatePickingService {
       final operationTypeItems = await CompanySessionManager.callKwWithCompany({
         'model': 'stock.picking.type',
         'method': 'search_read',
-        'args': [[]],
+        'args': [
+          [
+            ['active', '=', true],
+          ],
+        ],
         'kwargs': {
           'fields': [
             'id',
-            'name',
+            'display_name',
             'default_location_src_id',
             'default_location_dest_id',
+            'company_id',
+            // Shipping Policy on a picking is computed from its operation
+            // type (`_compute_move_type`), not defaulted, so the form has to
+            // follow the selected type rather than assume 'direct'.
+            'move_type',
           ],
         },
       });
-      return (operationTypeItems as List)
+
+      final list = (operationTypeItems as List)
           .map(
             (item) => OperationTypeModel.fromJson(item as Map<String, dynamic>),
           )
           .toList();
-    } catch (e) {
+
+      if (list.isNotEmpty) {
+        await HiveService().saveOperationTypes(
+          list
+              .map(
+                (o) => {
+                  'id': o.id,
+                  'name': o.name,
+                  'default_location_src_id': o.defaultLocationSrcId,
+                  'default_location_dest_id': o.defaultLocationDestId,
+                },
+              )
+              .toList(),
+        );
+      }
+      return list;
+    } catch (_) {
       return [];
     }
   }
@@ -203,11 +246,14 @@ class OdooCreatePickingService {
     return {'location_id': locationId, 'location_dest_id': locationDestId};
   }
 
-  /// Creates a single stock move line (`stock.move`) and attaches it to the given picking.
-  /// Handles version-specific differences: Odoo 19+ removed the mandatory `name` field.
+  /// Creates a single stock move line (`stock.move`) and attaches it to the
+  /// given picking. Handles version-specific differences: Odoo 19+ removed
+  /// the mandatory `name` field.
   ///
-  /// Silently ignores errors (empty catch block) — consider improving error handling.
-  /// Quantity, UoM, locations and product must be valid for successful creation.
+  /// Throws on RPC failure so the caller can roll back / surface to the user.
+  /// Previously this swallowed every exception, leaving newly-created
+  /// pickings silently empty when a single move failed (bad UoM, invalid
+  /// location, access right). The caller now decides what to do.
   Future<void> createStockMove({
     required String name,
     required int productId,
@@ -216,39 +262,75 @@ class OdooCreatePickingService {
     required int pickingId,
     required int locationId,
     required int locationDestId,
+    int? companyId,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     int version = prefs.getInt('version') ?? 0;
-    try {
-      Map<String, dynamic> payload;
-      if (version >= 19) {
-        payload = {
-          'product_id': productId,
-          'product_uom_qty': productUomQty,
-          'product_uom': productUomId,
-          'picking_id': pickingId,
-          'location_id': locationId,
-          'location_dest_id': locationDestId,
-        };
-      } else {
-        payload = {
-          'name': name,
-          'product_id': productId,
-          'product_uom_qty': productUomQty,
-          'product_uom': productUomId,
-          'picking_id': pickingId,
-          'location_id': locationId,
-          'location_dest_id': locationDestId,
-        };
-      }
+    final payload = <String, dynamic>{
+      if (version < 19) 'name': name,
+      'product_id': productId,
+      'product_uom_qty': productUomQty,
+      stockMoveUomField(version): productUomId,
+      'picking_id': pickingId,
+      'location_id': locationId,
+      'location_dest_id': locationDestId,
+      if (companyId != null) 'company_id': companyId,
+    };
 
-      await CompanySessionManager.callKwWithCompany({
-        'model': 'stock.move',
-        'method': 'create',
-        'args': [payload],
+    await CompanySessionManager.callKwWithCompany({
+      'model': 'stock.move',
+      'method': 'create',
+      'args': [payload],
+      'kwargs': {},
+    }, companyId: companyId);
+  }
+
+  /// Reads the picking's `company_id` so freshly-created moves can be
+  /// stamped with the same company the picking belongs to. Without this,
+  /// in multi-company setups, moves default to the user's primary
+  /// company — either tripping Odoo's "Incompatible companies on
+  /// records" check or saving the move under a company whose record
+  /// rules hide it from the picking's view.
+  Future<int?> getPickingCompanyId(int pickingId) async {
+    try {
+      final result = await CompanySessionManager.callKwWithCompany({
+        'model': 'stock.picking',
+        'method': 'read',
+        'args': [
+          [pickingId],
+          ['company_id'],
+        ],
         'kwargs': {},
       });
-    } catch (e) {}
+      if (result is List && result.isNotEmpty) {
+        final raw = (result.first as Map<String, dynamic>)['company_id'];
+        if (raw is List && raw.isNotEmpty && raw.first is int) {
+          return raw.first as int;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Confirms a freshly created picking.
+  ///
+  /// `skip_zero_demand_check` because Odoo 20's action_confirm returns a
+  /// warning wizard rather than confirming when a move has zero demand
+  /// (stock/models/stock_picking.py). This caller cannot present a wizard —
+  /// it also runs from the offline sync queue — so without the flag the
+  /// picking silently stays in draft while the app reports success. The flag
+  /// matches the wizard's own "Keep lines" outcome.
+  Future<void> confirmPicking(int pickingId, {int? companyId}) async {
+    await CompanySessionManager.callKwWithCompany({
+      'model': 'stock.picking',
+      'method': 'action_confirm',
+      'args': [
+        [pickingId],
+      ],
+      'kwargs': {
+        'context': {'skip_zero_demand_check': true},
+      },
+    }, companyId: companyId);
   }
 
   /// Fetches detailed information about a newly created picking using `search_read`

@@ -17,6 +17,11 @@ class DashboardState extends Equatable {
   final String? userName;
   final String? mail;
   final Uint8List? profilePicBytes;
+  final bool isSessionExpired;
+
+  /// Whether the Odoo server is currently reachable.
+  /// `false` means the device is offline or the server is unreachable.
+  final bool isServerReachable;
 
   /// Configuration of all bottom navigation tabs/pages.
   ///
@@ -33,6 +38,8 @@ class DashboardState extends Equatable {
     this.userName,
     this.mail,
     this.profilePicBytes,
+    this.isSessionExpired = false,
+    this.isServerReachable = true,
     this.pages = const [],
   });
 
@@ -51,6 +58,8 @@ class DashboardState extends Equatable {
     String? userName,
     String? mail,
     Uint8List? profilePicBytes,
+    bool? isSessionExpired,
+    bool? isServerReachable,
     List<Map<String, dynamic>>? pages,
   }) {
     return DashboardState(
@@ -59,6 +68,8 @@ class DashboardState extends Equatable {
       userName: userName ?? this.userName,
       mail: mail ?? this.mail,
       profilePicBytes: profilePicBytes ?? this.profilePicBytes,
+      isSessionExpired: isSessionExpired ?? this.isSessionExpired,
+      isServerReachable: isServerReachable ?? this.isServerReachable,
       pages: pages ?? this.pages,
     );
   }
@@ -69,6 +80,14 @@ class DashboardState extends Equatable {
   /// not by content. If you need deep byte equality, consider using
   /// a hash or a custom wrapper class in the future.
   @override
-  List<Object?> get props =>
-      [isLoading, currentIndex, userName, mail, profilePicBytes, pages];
+  List<Object?> get props => [
+    isLoading,
+    currentIndex,
+    userName,
+    mail,
+    profilePicBytes,
+    isSessionExpired,
+    isServerReachable,
+    pages,
+  ];
 }

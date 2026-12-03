@@ -21,7 +21,7 @@ class AppConstants {
     'confirmed': Colors.orange,
     'assigned': Colors.blue,
     'done': Colors.green,
-    'waiting': Colors.purple,
+    'waiting': Colors.orange,
     'cancel': Colors.red,
   };
 
