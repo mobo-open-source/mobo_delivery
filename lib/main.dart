@@ -15,6 +15,7 @@ import 'NavBars/Pickings/PickingFormPage/models/return_picking.dart';
 import 'NavBars/Pickings/PickingListPage/models/picking_model.dart';
 import 'core/company/providers/company_provider.dart';
 import 'core/navigation/global_keys.dart';
+import 'core/security/first_launch_guard.dart';
 import 'core/providers/theme_provider.dart';
 
 /// Global Odoo client instance (initialized after login)
@@ -35,6 +36,7 @@ final memoryManager = MemoryPageManager();
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  await clearStaleSecureStorageOnFreshInstall();
   GoogleFonts.config.allowRuntimeFetching = false;
   await dotenv.load(fileName: ".env");
   await Hive.initFlutter();
