@@ -529,6 +529,9 @@ class PickingService {
     if (Hive.isBoxOpen('stock_picking_box')) {
       await Hive.box<PickingForm>('stock_picking_box').clear();
     }
+    if (Hive.isBoxOpen('picking_write_dates')) {
+      await Hive.box<String>('picking_write_dates').clear();
+    }
   }
 }
 

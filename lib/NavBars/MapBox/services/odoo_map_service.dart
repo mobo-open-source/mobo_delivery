@@ -2,19 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:encrypt/encrypt.dart' as encrypt;
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/company/session/company_session_manager.dart';
+import '../../../Dashboard/services/encryption_service.dart';
 
 /// Service layer responsible for all Odoo-related operations needed by the map/route visualization feature.
 ///
 /// This class handles:
 ///   - Odoo client/session initialization
 ///   - Network connectivity checks (with Odoo server ping)
-///   - Secure decryption of Google Maps API key stored in Odoo
+///   - Decryption of the company map API key stored in Odoo
 ///   - Fetching stock pickings enriched with readable start/destination addresses
 ///
 /// All RPC calls go through `CompanySessionManager`. Sensitive data (API keys) are stored encrypted
@@ -68,50 +67,20 @@ class OdooMapService {
     }
   }
 
-  /// Decrypts AES-CBC encrypted text (used for Google Maps API key).
+  /// Decrypts the company map key with [EncryptionService].
   ///
-  /// Expects input in format: [16-byte IV] + [encrypted payload] (base64-encoded).
-  /// Uses fixed 32-byte key: `"my32lengthsupersecretnooneknows!"`
-  /// Applies PKCS7 padding.
-  ///
-  /// **Security note**: Hardcoded key is **not** production-safe. Consider using secure storage
-  /// (e.g. flutter_secure_storage)  /// Must match the logic in EncryptionService.
-  /// If decryption fails (e.g., if it was entered into Odoo as plain text natively), it falls back to returning the raw text.
+  /// Falls back to returning [base64Text] unchanged when it is not a value
+  /// the app encrypted, for example a key typed into Odoo as plain text.
   String decryptText(String base64Text) {
     try {
-      final fullBytes = base64Decode(base64Text);
-
-      if (fullBytes.length <= 16) {
-        return base64Text;
-      }
-
-      final ivBytes = fullBytes.sublist(0, 16);
-      final encryptedBytes = fullBytes.sublist(16);
-
-      final keyStr = dotenv.env['ENCRYPTION_KEY'];
-      if (keyStr == null || keyStr.length != 32) {
-        throw Exception(
-          'Missing or invalid ENCRYPTION_KEY in .env file (must be 32 chars).',
-        );
-      }
-      final key = encrypt.Key.fromUtf8(keyStr);
-      final iv = encrypt.IV(ivBytes);
-
-      final encrypter = encrypt.Encrypter(
-        encrypt.AES(key, mode: encrypt.AESMode.cbc, padding: 'PKCS7'),
-      );
-
-      final decrypted = encrypter.decrypt(
-        encrypt.Encrypted(encryptedBytes),
-        iv: iv,
-      );
-      return decrypted;
-    } catch (e) {
+      if (base64Decode(base64Text).length <= 16) return base64Text;
+      return EncryptionService().decryptText(base64Text);
+    } catch (_) {
       return base64Text;
     }
   }
 
-  /// Fetches and decrypts the Google Maps API key stored in the current company record.
+  /// Fetches and decrypts the map API key stored on the current company.
   ///
   /// Looks up `res.company` for the current user's company,
   /// reads field `x_map_key_encrypted`, and decrypts it using AES-CBC.
@@ -174,7 +143,7 @@ class OdooMapService {
     } catch (_) {}
   }
 
-  /// Fetches and decrypts the Google Maps API key stored in the current company record.
+  /// Fetches and decrypts the map API key stored on the current company.
   ///
   /// • Auto-creates the custom field on Odoo if it doesn't exist yet.
   /// • Result is cached for the page session. Call [clearTokenCache] to force refresh.

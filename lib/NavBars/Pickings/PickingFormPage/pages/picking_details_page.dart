@@ -859,7 +859,7 @@ class _PickingDetailsPageState extends State<PickingDetailsPage> {
             pickingId,
             pickingData.toJson(),
           );
-          await _hiveService.savePickings([pickingData.toJson()]);
+          await _hiveService.upsertPickings([pickingData.toJson()]);
           if (mounted) {
             setState(() {
               pickings = [pickingData];
@@ -1114,7 +1114,7 @@ class _PickingDetailsPageState extends State<PickingDetailsPage> {
             state: stringOr(data['state'], ''),
             data: data,
           );
-          await box.put('${pickingId}', returnPicking);
+          await box.put('${pickingId}_${returnPicking.id}', returnPicking);
         }
 
         if (mounted) {

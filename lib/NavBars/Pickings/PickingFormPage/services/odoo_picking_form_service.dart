@@ -120,6 +120,7 @@ class OdooPickingFormService {
         'location_id',
         'location_dest_id',
         'backorder_id',
+        'write_date',
       ];
       if (version < 19) {
         pickingFields.addAll(['group_id']);
@@ -138,7 +139,7 @@ class OdooPickingFormService {
               as List<dynamic>?;
 
       if (pickingsItems != null) {
-        await _hiveService.savePickings(
+        await _hiveService.upsertPickings(
           List<Map<String, dynamic>>.from(pickingsItems),
         );
         return pickingsItems.map((item) => PickingForm.fromJson(item)).toList();
@@ -1078,6 +1079,30 @@ class OdooPickingFormService {
       return response != null && response != false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// The picking's current server `write_date`, or null if it could not be
+  /// read (offline, deleted, or no access).
+  Future<String?> fetchWriteDate(int pickingId) async {
+    try {
+      final rows = await CompanySessionManager.callKwWithCompany({
+        'model': 'stock.picking',
+        'method': 'read',
+        'args': [
+          [pickingId],
+        ],
+        'kwargs': {
+          'fields': ['write_date'],
+        },
+      });
+      if (rows is List && rows.isNotEmpty) {
+        final value = rows.first['write_date'];
+        if (value is String && value.isNotEmpty) return value;
+      }
+      return null;
+    } catch (_) {
+      return null;
     }
   }
 

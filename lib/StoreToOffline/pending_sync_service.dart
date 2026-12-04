@@ -19,14 +19,19 @@ class SyncResult {
   /// product or non-positive quantity). Surfaced so the drop isn't silent.
   final int droppedLines;
 
+  /// Header updates held back because the picking changed on the server
+  /// after the offline edit. They wait in the Sync Center for the user.
+  final int conflicts;
+
   const SyncResult({
     this.succeeded = 0,
     this.failed = 0,
     this.skipped = false,
     this.droppedLines = 0,
+    this.conflicts = 0,
   });
 
-  bool get isEmpty => succeeded == 0 && failed == 0;
+  bool get isEmpty => succeeded == 0 && failed == 0 && conflicts == 0;
 }
 
 /// Drains the offline-save Hive queues (validations, cancellations, picking
@@ -101,12 +106,16 @@ class PendingSyncService {
       int succeeded = 0;
       int failed = 0;
       int droppedLines = 0;
+      int conflicts = 0;
 
       succeeded += await _drainCreates(
         onFail: () => failed++,
         onDropped: (n) => droppedLines += n,
       );
-      succeeded += await _drainUpdates(onFail: () => failed++);
+      succeeded += await _drainUpdates(
+        onFail: () => failed++,
+        onConflict: () => conflicts++,
+      );
       succeeded += await _drainProductUpdates(onFail: () => failed++);
       succeeded += await _drainValidations(onFail: () => failed++);
       succeeded += await _drainCancellations(onFail: () => failed++);
@@ -116,6 +125,7 @@ class PendingSyncService {
         succeeded: succeeded,
         failed: failed,
         droppedLines: droppedLines,
+        conflicts: conflicts,
       );
     } finally {
       _running = false;
@@ -245,17 +255,52 @@ class PendingSyncService {
     return ok;
   }
 
-  Future<int> _drainUpdates({required void Function() onFail}) async {
+  /// Drains queued header updates.
+  ///
+  /// An update that recorded the picking's server `write_date` is only sent
+  /// if the server still has that `write_date`. Otherwise someone changed the
+  /// picking after the offline edit, so the update is flagged as a conflict
+  /// and held for the user to keep or discard in the Sync Center, instead of
+  /// silently overwriting their change. Held conflicts are skipped until the
+  /// user decides.
+  Future<int> _drainUpdates({
+    required void Function() onFail,
+    required void Function() onConflict,
+  }) async {
     final updates = await _hive.getPendingUpdates();
     int ok = 0;
     for (final u in updates) {
       try {
         final raw = u.pickingData;
+        if (raw[HiveService.conflictKey] == true) {
+          onConflict();
+          continue;
+        }
+
         final Map<String, dynamic> updatesMap = (raw['updates'] is Map)
             ? Map<String, dynamic>.from(raw['updates'] as Map)
             : Map<String, dynamic>.from(raw);
+        updatesMap
+          ..remove(HiveService.baseWriteDateKey)
+          ..remove(HiveService.conflictKey)
+          ..removeWhere((_, value) => value == null);
 
-        updatesMap.removeWhere((_, value) => value == null);
+        final base = raw[HiveService.baseWriteDateKey];
+        if (base is String && base.isNotEmpty) {
+          final current = await _formService.fetchWriteDate(u.pickingId);
+          if (current == null) {
+            onFail();
+            continue;
+          }
+          if (current != base) {
+            await _hive.replacePendingUpdates(u.pickingId, {
+              ...raw,
+              HiveService.conflictKey: true,
+            });
+            onConflict();
+            continue;
+          }
+        }
 
         final success = await _formService.saveChanges(u.pickingId, updatesMap);
         if (success) {
@@ -269,6 +314,18 @@ class PendingSyncService {
       }
     }
     return ok;
+  }
+
+  /// Accepts a conflicting header update: the next sync sends it as is,
+  /// overwriting the server's newer change.
+  Future<void> keepConflictingUpdate(int pickingId) async {
+    final updates = await _hive.getPendingUpdates();
+    for (final u in updates.where((u) => u.pickingId == pickingId)) {
+      final data = Map<String, dynamic>.from(u.pickingData)
+        ..remove(HiveService.conflictKey)
+        ..remove(HiveService.baseWriteDateKey);
+      await _hive.replacePendingUpdates(pickingId, data);
+    }
   }
 
   Future<int> _drainProductUpdates({required void Function() onFail}) async {

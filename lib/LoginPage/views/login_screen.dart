@@ -91,12 +91,11 @@ class _LoginScreenState extends State<LoginScreen> {
         _urlHistory[fullUrl] = {
           'db': decoded['db'] ?? '',
           'username': decoded['username'] ?? '',
-          'password': decoded['password'] ?? '',
         };
       } catch (_) {
         if (entry.isNotEmpty) {
           _urlSuggestions.add(entry);
-          _urlHistory[entry] = {'db': '', 'username': '', 'password': ''};
+          _urlHistory[entry] = {'db': '', 'username': ''};
         }
       }
     }

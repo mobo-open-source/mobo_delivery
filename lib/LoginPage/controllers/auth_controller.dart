@@ -34,6 +34,7 @@ class AuthController {
   ///
   /// This method should be called early in the app lifecycle (e.g. after splash screen).
   Future<AuthModel> checkLoginStatus() async {
+    await _storageService.purgeLegacyPlaintextPasswords();
     final status = await _storageService.getLoginStatus();
     return AuthModel(
       isLoggedIn: status['isLoggedIn'],
