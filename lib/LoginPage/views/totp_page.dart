@@ -711,7 +711,7 @@ class _TotpPageState extends State<TotpPage> {
         protocol: widget.protocol,
         url: _activeServerUrl,
         database: widget.database,
-        username: widget.password.trim(),
+        username: widget.username.trim(),
       );
 
       final session = await CompanySessionManager.getCurrentSession();

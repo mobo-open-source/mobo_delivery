@@ -175,7 +175,7 @@ class AttachDocumentsBloc
       final displayedCount = (event.page * itemsPerPage + newPickings.length)
           .clamp(0, totalCount);
 
-      await _hiveService.savePickings(newPickings);
+      await _hiveService.upsertPickings(newPickings);
       Map<String, List<Map<String, dynamic>>> grouped = {};
 
       if (event.groupBy != null && event.groupBy!.isNotEmpty) {

@@ -777,7 +777,6 @@ class _ConfigurationState extends State<Configuration> {
         isLoggedIn: true,
         database: database,
         url: url,
-        password: '',
       );
       await prefs.remove('selected_company_id');
       await prefs.remove('selected_allowed_company_ids');
@@ -942,7 +941,6 @@ class _ConfigurationState extends State<Configuration> {
           isLoggedIn: true,
           database: prevDatabase,
           url: prevUrl,
-          password: '',
         );
       }
       await CompanySessionManager.clearSessionCache();

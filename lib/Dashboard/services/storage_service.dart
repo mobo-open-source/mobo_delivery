@@ -56,13 +56,11 @@ class DashboardStorageService {
     required bool isLoggedIn,
     required String database,
     required String url,
-    required String password,
   }) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('isLoggedIn', isLoggedIn);
     await prefs.setString('selectedDatabase', database);
     await prefs.setString('url', url);
-    await prefs.setString('pass', password);
   }
 
   /// Retrieves all session-related data as a map.

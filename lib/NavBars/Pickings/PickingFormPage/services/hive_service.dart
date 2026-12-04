@@ -21,8 +21,9 @@ import '../models/user.dart';
 /// • Offline pending actions (validations, cancellations, updates, new creations, product line updates)
 /// • Partner details (address + image)
 ///
-/// All save operations typically **clear + rewrite** the entire box (except pending queues).
-/// This is intentional for simplicity in an offline-first mobile app with relatively small datasets.
+/// Master-data saves clear and rewrite their box. Pickings can also be added
+/// or refreshed one at a time with [upsertPickings], which keeps the rest of
+/// the offline cache. Pending queues are never cleared by a save.
 class HiveService {
   static const String _pickingBoxName = 'stock_picking_box';
   static const String _pickingReturnBoxName = 'stock_picking_return_box';
@@ -38,6 +39,16 @@ class HiveService {
   static const String _pendingAttachmentsBox = 'pending_attachments';
   static const String _operationTypeBoxName = 'operation_type_box';
   static const String _partnerDetailsBoxName = 'partner_details_box';
+  static const String _pickingWriteDatesBox = 'picking_write_dates';
+
+  /// Key in a queued header update holding the picking's server
+  /// `write_date` at the time of the first offline edit, so the sync can tell
+  /// whether someone else changed the picking meanwhile.
+  static const String baseWriteDateKey = 'base_write_date';
+
+  /// Key set on a queued header update the sync held back because the
+  /// picking changed on the server after the offline edit.
+  static const String conflictKey = 'conflict';
   late Box<int> _totalCountBox;
 
   static void Function()? onPendingQueueChanged;
@@ -78,6 +89,7 @@ class HiveService {
     await Hive.openBox<PendingAttachment>(_pendingAttachmentsBox);
     await Hive.openBox<OperationType>(_operationTypeBoxName);
     await Hive.openBox<PartnerDetails>(_partnerDetailsBoxName);
+    await Hive.openBox<String>(_pickingWriteDatesBox);
 
     _totalCountBox = await Hive.openBox<int>('totalCountBox');
   }
@@ -151,18 +163,59 @@ class HiveService {
     await box.clear();
   }
 
+  /// Queues an offline header edit for [pickingId].
+  ///
+  /// A later edit of the same picking is merged into the queued one, field by
+  /// field, instead of replacing it, so earlier offline edits are not lost.
+  /// The first edit records the picking's last known server `write_date`
+  /// under [baseWriteDateKey]; merging keeps it, since that is what the
+  /// edits were based on. A new edit also clears any [conflictKey].
   Future<void> savePendingUpdates(
     int pickingId,
     Map<String, dynamic> pickingData,
   ) async {
     final box = Hive.box<PendingUpdates>(_pendingUpdatesBox);
-    final pendingUpdates = PendingUpdates(
-      pickingId: pickingId,
-      pickingData: pickingData,
+    final key = 'pending_updates_$pickingId';
+    final existing = box.get(key)?.pickingData;
+
+    final merged = <String, dynamic>{...?existing};
+    pickingData.forEach((field, value) {
+      if (field == 'updates') return;
+      if (value != null || !merged.containsKey(field)) merged[field] = value;
+    });
+    merged['updates'] = <String, dynamic>{
+      ...?_asMap(existing?['updates']),
+      ...?_asMap(pickingData['updates']),
+    };
+    merged.remove(conflictKey);
+    if (existing == null || !existing.containsKey(baseWriteDateKey)) {
+      final base = getPickingWriteDate(pickingId);
+      if (base != null) merged[baseWriteDateKey] = base;
+    }
+
+    await box.put(
+      key,
+      PendingUpdates(pickingId: pickingId, pickingData: merged),
     );
-    await box.put('pending_updates_$pickingId', pendingUpdates);
     onPendingQueueChanged?.call();
   }
+
+  /// Replaces a queued header update as is, used by the sync to flag a
+  /// conflict or to accept one.
+  Future<void> replacePendingUpdates(
+    int pickingId,
+    Map<String, dynamic> pickingData,
+  ) async {
+    final box = Hive.box<PendingUpdates>(_pendingUpdatesBox);
+    await box.put(
+      'pending_updates_$pickingId',
+      PendingUpdates(pickingId: pickingId, pickingData: pickingData),
+    );
+    onPendingQueueChanged?.call();
+  }
+
+  static Map<String, dynamic>? _asMap(dynamic value) =>
+      value is Map ? Map<String, dynamic>.from(value) : null;
 
   Future<List<PendingUpdates>> getPendingUpdates() async {
     if (!Hive.isBoxOpen(_pendingUpdatesBox)) {
@@ -359,9 +412,27 @@ class HiveService {
   Future<void> savePickings(List<Map<String, dynamic>> pickings) async {
     final box = Hive.box<PickingForm>(_pickingBoxName);
     await box.clear();
+    await Hive.box<String>(_pickingWriteDatesBox).clear();
+    await upsertPickings(pickings);
+  }
+
+  /// Adds or refreshes [pickings] in the cache, keeping the others.
+  Future<void> upsertPickings(List<Map<String, dynamic>> pickings) async {
+    final box = Hive.box<PickingForm>(_pickingBoxName);
+    final writeDates = Hive.box<String>(_pickingWriteDatesBox);
     for (var picking in pickings) {
       await box.put('picking_${picking['id']}', PickingForm.fromJson(picking));
+      final writeDate = picking['write_date'];
+      if (writeDate is String && writeDate.isNotEmpty) {
+        await writeDates.put('${picking['id']}', writeDate);
+      }
     }
+  }
+
+  /// The server `write_date` of [pickingId] when it was last cached, if known.
+  String? getPickingWriteDate(int pickingId) {
+    if (!Hive.isBoxOpen(_pickingWriteDatesBox)) return null;
+    return Hive.box<String>(_pickingWriteDatesBox).get('$pickingId');
   }
 
   Future<List<PickingForm>> getPickings() async {

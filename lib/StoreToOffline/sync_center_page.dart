@@ -8,9 +8,12 @@ import '../NavBars/Pickings/PickingFormPage/models/pending_validation.dart';
 import '../NavBars/Pickings/PickingFormPage/models/product_update.dart';
 import '../NavBars/Pickings/PickingFormPage/services/hive_service.dart';
 import '../shared/utils/globals.dart';
+import '../shared/utils/odoo_datetime_format.dart';
 import '../shared/widgets/buttons/mobo_button.dart';
 import '../shared/widgets/snackbar.dart';
+import 'offline_cache_status.dart';
 import 'pending_sync_service.dart';
+import 'picking_form.dart';
 
 /// A single queued offline change, normalized for display in the Sync Center.
 class _PendingRow {
@@ -21,6 +24,10 @@ class _PendingRow {
   final String subtitle;
   final Future<void> Function() onDelete;
 
+  /// Set for a header update held back by a conflict: keeps the offline
+  /// edit so the next sync sends it over the server's change.
+  final Future<void> Function()? onKeep;
+
   _PendingRow({
     required this.group,
     required this.icon,
@@ -28,7 +35,10 @@ class _PendingRow {
     required this.title,
     required this.subtitle,
     required this.onDelete,
+    this.onKeep,
   });
+
+  bool get isConflict => onKeep != null;
 }
 
 /// Lists everything queued in the offline write-queues (creates, header
@@ -46,6 +56,8 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
   List<_PendingRow> _rows = [];
   bool _loading = true;
   bool _syncing = false;
+  bool _refreshingCache = false;
+  OfflineCacheStatus _cacheStatus = const OfflineCacheStatus();
 
   @override
   void initState() {
@@ -83,17 +95,31 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
     }
 
     for (final PendingUpdates u in results[1] as List<PendingUpdates>) {
-      final keys = u.pickingData.keys
-          .where((k) => u.pickingData[k] != null)
-          .join(', ');
+      final updates = u.pickingData['updates'];
+      final keys = updates is Map
+          ? updates.keys.where((k) => updates[k] != null).join(', ')
+          : '';
+      final title = u.pickingData['title'];
+      final conflict = u.pickingData[HiveService.conflictKey] == true;
       rows.add(
         _PendingRow(
-          group: 'Header Updates',
-          icon: HugeIcons.strokeRoundedEdit02,
-          color: Colors.orange,
-          title: 'Picking #${u.pickingId}',
-          subtitle: keys.isEmpty ? 'Field changes' : 'Changed: $keys',
+          group: conflict ? 'Conflicts' : 'Header Updates',
+          icon: conflict
+              ? HugeIcons.strokeRoundedAlert02
+              : HugeIcons.strokeRoundedEdit02,
+          color: conflict ? Colors.red : Colors.orange,
+          title: title is String && title.isNotEmpty
+              ? title
+              : 'Picking #${u.pickingId}',
+          subtitle: conflict
+              ? 'Changed on the server after your offline edit'
+              : (keys.isEmpty ? 'Field changes' : 'Changed: $keys'),
           onDelete: () => _hive.clearPendingUpdates(u.pickingId),
+          onKeep: conflict
+              ? () => PendingSyncService.instance.keepConflictingUpdate(
+                  u.pickingId,
+                )
+              : null,
         ),
       );
     }
@@ -153,12 +179,35 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
       );
     });
 
+    final cacheStatus = await OfflineCacheStatus.read();
+
     if (!mounted) return;
     setState(() {
       _rows = rows;
+      _cacheStatus = cacheStatus;
       _loading = false;
     });
     PendingSyncService.instance.refreshCount();
+  }
+
+  Future<void> _refreshCache() async {
+    setState(() => _refreshingCache = true);
+    await PickingFormToOffline().initializeOdooClient();
+    final status = await OfflineCacheStatus.read();
+    if (!mounted) return;
+    setState(() {
+      _refreshingCache = false;
+      _cacheStatus = status;
+    });
+    if (status.lastRefreshFailed) {
+      CustomSnackbar.showWarning(
+        context,
+        'Offline data could not be refreshed. Check your connection and '
+        'try again.',
+      );
+    } else {
+      CustomSnackbar.showSuccess(context, 'Offline data refreshed.');
+    }
   }
 
   Future<void> _syncNow() async {
@@ -171,6 +220,13 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
       CustomSnackbar.showWarning(context, 'A sync is already in progress.');
     } else if (result.isEmpty) {
       CustomSnackbar.showInfo(context, 'Nothing to sync.');
+    } else if (result.conflicts > 0) {
+      CustomSnackbar.showWarning(
+        context,
+        'Synced ${result.succeeded}. ${result.conflicts} '
+        'change${result.conflicts == 1 ? '' : 's'} need${result.conflicts == 1 ? 's' : ''} '
+        'your decision under Conflicts.',
+      );
     } else {
       final dropped = result.droppedLines > 0
           ? ' ${result.droppedLines} invalid product '
@@ -203,6 +259,7 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     const order = [
+      'Conflicts',
       'New Pickings',
       'Header Updates',
       'Product Line Changes',
@@ -241,12 +298,21 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _rows.isEmpty
-          ? _buildEmptyState(isDark)
+          ? Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: _buildCacheStatus(isDark),
+                ),
+                Expanded(child: _buildEmptyState(isDark)),
+              ],
+            )
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                 children: [
+                  _buildCacheStatus(isDark),
                   for (final section in sections) ...[
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 12, 4, 8),
@@ -332,15 +398,81 @@ class _SyncCenterPageState extends State<SyncCenterPage> {
               ],
             ),
           ),
-          IconButton(
-            tooltip: 'Remove from queue',
-            splashRadius: 20,
-            icon: Icon(
-              HugeIcons.strokeRoundedDelete02,
-              size: 20,
-              color: isDark ? Colors.grey[400] : Colors.grey[500],
+          if (r.isConflict) ...[
+            TextButton(
+              onPressed: () => _delete(r),
+              child: const Text('Discard mine'),
             ),
-            onPressed: () => _delete(r),
+            TextButton(
+              onPressed: () async {
+                await r.onKeep!();
+                await _load();
+              },
+              child: const Text('Keep mine'),
+            ),
+          ] else
+            IconButton(
+              tooltip: 'Remove from queue',
+              splashRadius: 20,
+              icon: Icon(
+                HugeIcons.strokeRoundedDelete02,
+                size: 20,
+                color: isDark ? Colors.grey[400] : Colors.grey[500],
+              ),
+              onPressed: () => _delete(r),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// When the offline copies were last refreshed, with a retry when the
+  /// latest refresh failed.
+  Widget _buildCacheStatus(bool isDark) {
+    final status = _cacheStatus;
+    final failed = status.lastRefreshFailed;
+    final when = status.lastSuccess;
+    final text = failed
+        ? (when == null
+              ? 'Offline data could not be downloaded yet.'
+              : 'Offline data could not be refreshed. Offline copies are '
+                    'from ${OdooDateTimeFormat.formatLocalForDisplay(when)}.')
+        : (when == null
+              ? 'Offline data has not been downloaded yet.'
+              : 'Offline data updated '
+                    '${OdooDateTimeFormat.formatLocalForDisplay(when)}.');
+    final color = failed
+        ? Colors.red
+        : (isDark ? Colors.grey[400]! : Colors.grey[600]!);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+      decoration: BoxDecoration(
+        color: isDark ? Colors.grey[850] : Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: failed
+              ? Colors.red.withValues(alpha: 0.4)
+              : (isDark ? Colors.grey[700]! : Colors.grey[200]!),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            failed
+                ? HugeIcons.strokeRoundedAlert02
+                : HugeIcons.strokeRoundedDatabaseSync,
+            size: 18,
+            color: color,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(text, style: TextStyle(fontSize: 13, color: color)),
+          ),
+          TextButton(
+            onPressed: _refreshingCache ? null : _refreshCache,
+            child: Text(_refreshingCache ? 'Refreshing' : 'Refresh'),
           ),
         ],
       ),

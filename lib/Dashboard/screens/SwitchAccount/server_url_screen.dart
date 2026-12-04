@@ -156,7 +156,7 @@ class _ServerUrlScreenState extends State<ServerUrlScreen> {
       } catch (_) {
         if (entry.isNotEmpty) {
           _urlSuggestions.add(entry);
-          _urlHistory[entry] = {'db': '', 'username': '', 'password': ''};
+          _urlHistory[entry] = {'db': '', 'username': ''};
         }
       }
     }

@@ -9,10 +9,7 @@ import '../../../../NavBars/MapBox/pages/route_visualization_page.dart';
 import '../../../../NavBars/Pickings/PickingListPage/pages/pickings_grouped_page.dart';
 import '../../../../NavBars/ReturnManagement/pages/return_management_page.dart';
 import '../../../../NavBars/AttachDocument/pages/attach_documents_page.dart';
-import '../../../../StoreToOffline/attachment_and_notes.dart';
 import '../../../../StoreToOffline/picking_form.dart';
-import '../../../../StoreToOffline/picking_list.dart';
-import '../../../../StoreToOffline/return.dart';
 import '../../../../shared/utils/odoo_datetime_format.dart';
 import '../../../services/odoo_dashboard_service.dart';
 import '../../../services/storage_service.dart';
@@ -40,11 +37,7 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
   /// (e.g. the early RPC raced with session refresh and came back empty).
   bool _didProfileAutoRetry = false;
 
-  static final pickingListToOffline pickingList = pickingListToOffline();
   static final PickingFormToOffline PickingForm = PickingFormToOffline();
-  static final ReturnToOffline Return = ReturnToOffline();
-  static final AttachmentAndNotesToOffline attachmentAndNotes =
-      AttachmentAndNotesToOffline();
 
   /// Bottom-nav tabs — static so they render before the session finishes loading.
   static const List<Map<String, dynamic>> navPages = [
@@ -171,10 +164,7 @@ class DashboardBloc extends Bloc<DashboardEvent, DashboardState> {
 
   /// Initializes all offline storage/sync handlers with current Odoo client
   Future<void> _initializeOfflineClients() async {
-    pickingList.initializeOdooClient();
-    PickingForm.initializeOdooClient();
-    Return.initializeOdooClient();
-    attachmentAndNotes.initializeOdooClient();
+    unawaited(PickingForm.initializeOdooClient());
     await OdooDateTimeFormat.loadCached();
     unawaited(OdooDateTimeFormat.ensureFetched());
   }

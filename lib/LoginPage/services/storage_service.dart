@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/session_model.dart';
 
@@ -67,6 +69,36 @@ class StorageService {
 
   /// Retrieves login state information from local storage.
   ///
+  /// Removes passwords that older versions kept in plain SharedPreferences:
+  /// the `pass` key and the `password` field of each `urlHistory` entry.
+  ///
+  /// Passwords now live only in [SecureStorageService]; nothing reads these
+  /// copies, so they are dropped rather than migrated. Safe to call on every
+  /// launch: it writes only when something is left to remove.
+  Future<void> purgeLegacyPlaintextPasswords() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.containsKey('pass')) {
+      await prefs.remove('pass');
+    }
+    final history = prefs.getStringList('urlHistory');
+    if (history == null) return;
+    var changed = false;
+    final cleaned = history.map((entry) {
+      try {
+        final decoded = jsonDecode(entry);
+        if (decoded is Map && decoded.containsKey('password')) {
+          decoded.remove('password');
+          changed = true;
+          return jsonEncode(decoded);
+        }
+      } catch (_) {}
+      return entry;
+    }).toList();
+    if (changed) {
+      await prefs.setStringList('urlHistory', cleaned);
+    }
+  }
+
   /// Returns a map containing:
   /// - isLoggedIn → bool
   /// - useLocalAuth → bool
@@ -84,7 +116,6 @@ class StorageService {
           false,
       'selectedDatabase': prefs.getString('selectedDatabase') ?? '',
       'url': prefs.getString('url') ?? '',
-      'password': prefs.getString('pass') ?? '',
     };
   }
 }

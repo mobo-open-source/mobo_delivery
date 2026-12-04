@@ -86,7 +86,6 @@ class _CredentialsPageState extends State<CredentialsPage> {
     String url,
     String database,
     String username,
-    String password,
   ) async {
     final prefs = await SharedPreferences.getInstance();
     List<String> history = prefs.getStringList('urlHistory') ?? [];
@@ -96,7 +95,6 @@ class _CredentialsPageState extends State<CredentialsPage> {
       'url': url,
       'db': database,
       'username': username,
-      'password': password,
     };
 
     history.removeWhere((e) {
@@ -398,7 +396,6 @@ class _CredentialsPageState extends State<CredentialsPage> {
           widget.url,
           widget.database,
           _usernameController.text.trim(),
-          _passwordController.text.trim(),
         );
 
         String profileImage = '';
