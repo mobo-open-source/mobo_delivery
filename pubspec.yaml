@@ -84,6 +84,7 @@ dependencies:
   flutter_dotenv: ^6.0.0
   flutter_map: ^8.2.2
   latlong2: ^0.9.1
+  upgrader: ^13.8.0
 
 dev_dependencies:
   mocktail: ^1.0.3
