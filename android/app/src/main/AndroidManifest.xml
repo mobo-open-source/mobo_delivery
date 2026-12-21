@@ -57,7 +57,12 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+<<<<<<< HEAD
         <!-- The update dialog checks it can open the Play Store link first. -->
+=======
+        <!-- Lets "Update Now" open the Play Store listing (url_launcher's
+             canLaunchUrl is false on Android 11+ without it). -->
+>>>>>>> cc718cb ([UPT] List_db fixes, device User-Agent and session handling)
         <intent>
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="https"/>

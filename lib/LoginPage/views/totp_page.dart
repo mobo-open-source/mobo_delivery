@@ -10,12 +10,14 @@ import 'package:odoo_delivery_app/Dashboard/screens/dashboard/pages/dashboard.da
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/company/session/company_session_manager.dart';
+import '../../core/security/self_signed.dart';
 import '../../core/session/database_expiry.dart';
 import '../../shared/utils/globals.dart';
 import '../../shared/widgets/buttons/mobo_button.dart';
 import '../widgets/login_button.dart';
 import '../services/app_install_check.dart';
 import '../services/common_storage_service.dart';
+import '../services/odoo_server_database.dart';
 import '../../shared/utils/odoo_version.dart';
 
 /// A screen that handles Two-Factor Authentication (TOTP) for Odoo login.
@@ -683,11 +685,26 @@ class _TotpPageState extends State<TotpPage> {
       }
 
       sessionId = sessionCookie.value;
+      // A server that picks its own database sent no name along; the
+      // signed-in session knows it.
+      final database = widget.database.isNotEmpty
+          ? widget.database
+          : await OdooServerDatabase.databaseOfSession(
+                  serverUrl: _activeServerUrl,
+                  sessionId: sessionId!,
+                  client: ioClient,
+                ) ??
+                '';
+      // Without it the account cannot be saved; reported below like any other
+      // failed sign-in.
+      if (database.isEmpty) {
+        throw Exception('The server did not report its database.');
+      }
       final bool success;
       try {
         success = await CompanySessionManager.loginAndSaveSession(
           serverUrl: _activeServerUrl,
-          database: widget.database,
+          database: database,
           userLogin: widget.username.trim(),
           password: widget.password.trim(),
           session_Id: sessionId,
@@ -710,7 +727,7 @@ class _TotpPageState extends State<TotpPage> {
       await _saveUrlHistory(
         protocol: widget.protocol,
         url: _activeServerUrl,
-        database: widget.database,
+        database: database,
         username: widget.username.trim(),
       );
 
@@ -749,7 +766,7 @@ class _TotpPageState extends State<TotpPage> {
         'isSystem': session?.isSystem,
         'allowedCompanyIds': session?.allowedCompanyIds,
         'url': _activeServerUrl,
-        'database': widget.database,
+        'database': database,
         'image': profileImage,
       });
 
@@ -760,7 +777,7 @@ class _TotpPageState extends State<TotpPage> {
       await prefs.setString('sessionId', sessionId!);
       await prefs.setString('username', widget.username);
       await prefs.setString('url', _activeServerUrl);
-      await prefs.setString('database', widget.database);
+      await prefs.setString('database', database);
       await prefs.setBool('logoutAction', false);
       await prefs.setBool('isLoggedIn', true);
       await prefs.setString('lastUsername', widget.username.trim());

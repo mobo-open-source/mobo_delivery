@@ -12,11 +12,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../Dashboard/screens/dashboard/pages/dashboard.dart';
 import '../../Dashboard/services/storage_service.dart';
 import '../../core/company/session/company_session_manager.dart';
+import '../../core/security/self_signed.dart';
 import '../../core/session/database_expiry.dart';
 import '../../shared/utils/globals.dart';
 import '../widgets/login_button.dart';
 import '../services/app_install_check.dart';
 import '../services/auth_service.dart';
+import '../services/odoo_server_database.dart';
 import '../services/storage_service.dart';
 import '../../shared/utils/odoo_version.dart';
 
@@ -36,11 +38,16 @@ class CredentialsPage extends StatefulWidget {
   final String url;
   final String database;
 
+  /// The server hides its database list (`list_db = False`) but picks its own
+  /// database: [database] is empty and the sign-in learns the name.
+  final bool serverPicksDatabase;
+
   const CredentialsPage({
     Key? key,
     required this.protocol,
     required this.url,
     required this.database,
+    this.serverPicksDatabase = false,
   }) : super(key: key);
 
   @override
@@ -60,6 +67,10 @@ class _CredentialsPageState extends State<CredentialsPage> {
   final _storageService = StorageService();
   final _dashboardStorageService = DashboardStorageService();
   String? _errorMessage;
+
+  /// [CredentialsPage.database], or the name the sign-in learnt for a
+  /// [CredentialsPage.serverPicksDatabase] server.
+  late String _database = widget.database;
 
   @override
   void initState() {
@@ -354,11 +365,27 @@ class _CredentialsPageState extends State<CredentialsPage> {
     });
 
     try {
+      // A server that hides its database list names the database it picks
+      // only to a signed-in user. Its login-form session is kept as the
+      // app's sign-in, so the account shows once in Odoo's Devices list.
+      String? signedInSessionId;
+      if (widget.serverPicksDatabase && _database.isEmpty) {
+        final signedIn = await OdooServerDatabase.signInOnServerDatabase(
+          serverUrl: widget.protocol + baseUrl,
+          login: _usernameController.text.trim(),
+          password: _passwordController.text.trim(),
+          client: ioClient,
+        );
+        _database = signedIn.database;
+        signedInSessionId = signedIn.sessionId;
+      }
+
       final success = await CompanySessionManager.loginAndSaveSession(
         serverUrl: widget.protocol + baseUrl,
-        database: widget.database!,
+        database: _database,
         userLogin: _usernameController.text.trim(),
         password: _passwordController.text.trim(),
+        session_Id: signedInSessionId,
       ).timeout(const Duration(seconds: 20));
 
       if (!success) {
@@ -387,14 +414,14 @@ class _CredentialsPageState extends State<CredentialsPage> {
         await _storageService.saveSession(session);
         await _storageService.saveLoginState(
           isLoggedIn: true,
-          database: widget.database!,
+          database: _database,
           url: widget.protocol + baseUrl,
         );
 
         await _saveUrlHistoryWithProtocol(
           widget.protocol,
           widget.url,
-          widget.database,
+          _database,
           _usernameController.text.trim(),
         );
 
@@ -433,7 +460,7 @@ class _CredentialsPageState extends State<CredentialsPage> {
           'isSystem': session.isSystem,
           'allowedCompanyIds': session.allowedCompanyIds,
           'url': widget.protocol + baseUrl,
-          'database': widget.database!,
+          'database': _database,
           'password': _passwordController.text.trim(),
           'image': profileImage,
         });
@@ -457,13 +484,16 @@ class _CredentialsPageState extends State<CredentialsPage> {
         setState(() => _errorMessage = 'Authentication failed.');
       }
     } catch (e) {
-      if (e is TwoFactorRequiredException) {
+      if (e is TwoFactorRequiredException ||
+          e is ServerDatabaseTwoFactorRequired) {
         Navigator.push(
           context,
           MaterialPageRoute(
             builder: (_) => TotpPage(
               serverUrl: widget.protocol + widget.url,
-              database: widget.database,
+              // Empty for a server that picks its own database: the code page
+              // signs in through the login form, which needs none.
+              database: _database,
               username: _usernameController.text.trim(),
               password: _passwordController.text.trim(),
               protocol: widget.protocol,
@@ -475,6 +505,8 @@ class _CredentialsPageState extends State<CredentialsPage> {
         // useful next step is choosing a different database, and that choice
         // lives on the previous screen.
         Navigator.of(context).pop(DatabaseExpiredException.message);
+      } else if (e is ServerDatabaseSignInException) {
+        setState(() => _errorMessage = e.message);
       } else {
         setState(() => _errorMessage = _formatLoginError(e));
       }

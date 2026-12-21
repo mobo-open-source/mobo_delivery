@@ -180,8 +180,8 @@ void main() {
       );
     });
 
-    /// A JSON-RPC error is Odoo declining to list, which is the one case
-    /// where asking the user to type a database name is reasonable.
+    /// A JSON-RPC error is Odoo declining to list, the one case that can end
+    /// in Odoo's own "database manager has been disabled" message.
     test(
       'a JSON-RPC error marks listing as disabled, not a bad address',
       () async {

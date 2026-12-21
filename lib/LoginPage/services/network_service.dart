@@ -1,14 +1,16 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../../core/network/device_user_agent.dart';
+
 /// What a server said when asked for its database list.
 ///
 /// The distinction that matters is whether an Odoo server answered at all.
 /// A mistyped address fails at the transport or returns something that is not
 /// JSON-RPC; only Odoo replies to `/web/database/list` with a well-formed
 /// envelope, so an `error` in that envelope is positive proof of a real Odoo
-/// server that is declining to list — which is the one case where asking the
-/// user to type a database name is reasonable.
+/// server that is declining to list — which is the one case that can end in
+/// Odoo's own "database manager has been disabled" message.
 class DatabaseListResult {
   const DatabaseListResult._(this.databases, this.listingDisabled);
 
@@ -78,7 +80,9 @@ class NetworkService {
           Uri.parse('$normalizedUrl/web/database/list'),
         );
 
-        request.headers.set('Content-Type', 'application/json');
+        request.headers
+          ..set('Content-Type', 'application/json')
+          ..set(HttpHeaders.userAgentHeader, DeviceUserAgent.value);
         request.write(
           jsonEncode({
             'jsonrpc': '2.0',

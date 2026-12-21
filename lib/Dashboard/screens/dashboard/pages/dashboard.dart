@@ -26,6 +26,7 @@ import '../bloc/dashboard_state.dart';
 import '../widgets/dashboard_bottom_nav_bar.dart';
 import '../../../../shared/widgets/odoo_avatar.dart';
 import '../../../../core/company/services/connectivity_service.dart';
+import '../../../../shared/widgets/dialogs/app_update_alert.dart';
 
 /// Main dashboard screen of the delivery / logistics application.
 ///
@@ -105,6 +106,8 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    // The update check sits on this screen: it is reached only after sign-in
+    // and the app lock, so the dialog never covers either.
     return AppUpdateAlert(
       child: BlocProvider(
         create: (_) => DashboardBloc(DashboardStorageService(), (url, session) {

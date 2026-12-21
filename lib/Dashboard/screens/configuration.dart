@@ -500,6 +500,15 @@ class _ConfigurationState extends State<Configuration> {
         url: user['url'] ?? '',
         database: user['database'] ?? '',
       );
+      // Nothing on the device could end its session once it is gone, so it
+      // is ended on the server now rather than left live in Odoo's Devices.
+      unawaited(
+        CompanySessionManager.endServerSession(
+          url: (user['url'] ?? '').toString(),
+          database: (user['database'] ?? '').toString(),
+          sessionId: (user['sessionId'] ?? '').toString(),
+        ),
+      );
       if (mounted) setState(() {});
     } catch (e) {
       if (mounted) {
@@ -734,6 +743,32 @@ class _ConfigurationState extends State<Configuration> {
         'or username. Please remove it and add again.',
       );
       return;
+    }
+
+    // A saved session the server has ended is not replaced by a password
+    // sign-in (the user may have logged it out in Odoo on purpose): the
+    // switch fails before anything of the current account changes.
+    final savedSessionId = (user['sessionId'] as String? ?? '').trim();
+    if (savedSessionId.isNotEmpty) {
+      bool alive;
+      try {
+        alive = await CompanySessionManager.isServerSessionAlive(
+          url: url,
+          database: database,
+          sessionId: savedSessionId,
+          userId: int.tryParse('${user['userId']}'),
+        ).timeout(const Duration(seconds: 20));
+      } catch (_) {
+        await abort('Could not reach $url. Verify the server and try again.');
+        return;
+      }
+      if (!alive) {
+        await abort(
+          'Could not sign in as $displayName — its saved session has '
+          'expired. Please add the account again.',
+        );
+        return;
+      }
     }
 
     final storedPassword = await SecureStorageService().getPassword(

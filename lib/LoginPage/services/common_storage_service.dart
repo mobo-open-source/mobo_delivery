@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../models/session_model.dart';
+import 'odoo_server_database.dart';
 import '../../shared/utils/server_url_utils.dart';
 
 /// Service class to handle persistent storage of user session,
@@ -80,7 +81,7 @@ class CommonStorageService {
   /// Clears all session and app data from SharedPreferences.
   Future<void> clearSession() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
+    await OdooServerDatabase.clearPreferencesKeepingDatabases(prefs);
     await const FlutterSecureStorage().delete(key: 'mapToken');
   }
 
@@ -144,6 +145,32 @@ class CommonStorageService {
     await prefs.setString(_accountsKey, jsonEncode(accounts));
   }
 
+  /// Stores [sessionId] in the saved account for [userLogin] on [url] and
+  /// [database], after Odoo rotated that account's session.
+  ///
+  /// Does nothing when no such account is saved.
+  Future<void> updateAccountSessionId({
+    required String url,
+    required String database,
+    required String userLogin,
+    required String sessionId,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final accounts = await getAccounts();
+    final target = normalizeServerUrl(url);
+    var changed = false;
+    for (final account in accounts) {
+      if (account['userLogin'] == userLogin &&
+          normalizeServerUrl(account['url']?.toString()) == target &&
+          account['database'] == database &&
+          account['sessionId'] != sessionId) {
+        account['sessionId'] = sessionId;
+        changed = true;
+      }
+    }
+    if (changed) await prefs.setString(_accountsKey, jsonEncode(accounts));
+  }
+
   /// Retrieves all saved accounts as a list of maps.
   Future<List<Map<String, dynamic>>> getAccounts() async {
     final prefs = await SharedPreferences.getInstance();
@@ -159,7 +186,7 @@ class CommonStorageService {
     List<String> urlHistory = prefs.getStringList('urlHistory') ?? [];
     bool hasSeenGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
 
-    await prefs.clear();
+    await OdooServerDatabase.clearPreferencesKeepingDatabases(prefs);
     await prefs.setStringList('urlHistory', urlHistory);
     await prefs.setBool('hasSeenGetStarted', hasSeenGetStarted);
     await const FlutterSecureStorage().delete(key: 'mapToken');

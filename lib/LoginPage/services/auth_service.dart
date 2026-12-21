@@ -352,6 +352,7 @@ class AuthService {
             (companyData['company_ids'] as List<int>?) ?? [];
 
         final bool isSystem = sessionInfo['is_system'] == true;
+        final userContext = sessionInfo['user_context'];
         final bool isPortal = await _isPortalUser(
           url: url,
           sessionId: sessionId,
@@ -366,8 +367,12 @@ class AuthService {
           userName: sessionInfo['name'],
           serverVersion: serverVersion,
           version: majorVersion,
-          userLang: sessionInfo['lang'],
-          userTimezone: sessionInfo['tz'],
+          userLang:
+              sessionInfo['lang'] ??
+              (userContext is Map ? userContext['lang'] : null),
+          userTimezone:
+              sessionInfo['tz'] ??
+              (userContext is Map ? userContext['tz'] : null),
           partnerId: sessionInfo['partner_id'],
           companyId: company?['id'],
           companyName: company?['name'],

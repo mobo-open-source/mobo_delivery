@@ -13,12 +13,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../LoginPage/models/session_model.dart';
 import '../../../LoginPage/services/app_install_check.dart';
 import '../../../LoginPage/services/auth_service.dart';
+import '../../../LoginPage/services/odoo_server_database.dart';
 import '../../../core/session/database_expiry.dart';
 import '../../../shared/utils/odoo_error_message.dart';
 import '../../../LoginPage/views/totp_page.dart';
 import '../../../core/company/services/connectivity_service.dart';
 import '../../../core/company/session/company_session_manager.dart';
 import '../../../core/security/secure_storage_service.dart';
+import '../../../core/security/self_signed.dart';
 import '../../../shared/utils/globals.dart';
 import '../../services/storage_service.dart';
 import '../../../shared/utils/odoo_version.dart';
@@ -35,6 +37,10 @@ import '../../../shared/utils/odoo_version.dart';
 class SwitchCredentialsScreen extends StatefulWidget {
   final String serverUrl;
   final String database;
+
+  /// The server hides its database list (`list_db = False`) but picks its own
+  /// database: [database] is empty and the sign-in learns the name.
+  final bool serverPicksDatabase;
   final String protocol;
   final String urlInput;
   final SessionModel session;
@@ -43,6 +49,7 @@ class SwitchCredentialsScreen extends StatefulWidget {
     super.key,
     required this.serverUrl,
     required this.database,
+    this.serverPicksDatabase = false,
     required this.protocol,
     required this.urlInput,
     required this.session,
@@ -72,6 +79,10 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
   String? _previousDatabase;
   String? _previousSessionId;
   bool _hadPreviousSession = false;
+
+  /// [SwitchCredentialsScreen.database], or the name the sign-in learnt for a
+  /// [SwitchCredentialsScreen.serverPicksDatabase] server.
+  late String _database = widget.database;
 
   @override
   void initState() {
@@ -178,11 +189,27 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
       }
       final url = '$finalProtocol$finalUrl';
 
+      // A server that hides its database list names the database it picks
+      // only to a signed-in user. Its login-form session is kept as the
+      // app's sign-in, so the account shows once in Odoo's Devices list.
+      String? signedInSessionId;
+      if (widget.serverPicksDatabase && _database.isEmpty) {
+        final signedIn = await OdooServerDatabase.signInOnServerDatabase(
+          serverUrl: url,
+          login: _usernameController.text.trim(),
+          password: _passwordController.text.trim(),
+          client: ioClient,
+        );
+        _database = signedIn.database;
+        signedInSessionId = signedIn.sessionId;
+      }
+
       final success = await CompanySessionManager.loginAndSaveSession(
         serverUrl: url,
-        database: widget.database,
+        database: _database,
         userLogin: _usernameController.text.trim(),
         password: _passwordController.text.trim(),
+        session_Id: signedInSessionId,
       );
 
       if (!success) throw Exception("Authentication failed.");
@@ -269,8 +296,8 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
         'allowedCompanyIds': session?.allowedCompanyIds ?? [],
         'isSystem': session?.isSystem,
         'url': url,
-        'database': widget.database,
-        'selectedDatabase': widget.database,
+        'database': _database,
+        'selectedDatabase': _database,
         'image': profileImage,
       });
 
@@ -280,7 +307,7 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
       await _saveUrlHistoryWithProtocol(
         widget.protocol,
         finalUrl,
-        widget.database,
+        _database,
         _usernameController.text.trim(),
       );
 
@@ -295,12 +322,12 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
             userName: session?.userName ?? '',
             userId: session?.userId ?? 0,
             url: url,
-            database: widget.database,
+            database: _database,
           );
 
           await SecureStorageService().deletePassword(
             url: url,
-            database: widget.database,
+            database: _database,
             username: session?.userLogin ?? '',
           );
           if (_hadPreviousSession &&
@@ -371,7 +398,8 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
         }
       }
     } catch (e) {
-      if (e is TwoFactorRequiredException) {
+      if (e is TwoFactorRequiredException ||
+          e is ServerDatabaseTwoFactorRequired) {
         if (context.mounted) {
           Navigator.push(
             context,
@@ -379,7 +407,9 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
               builder: (_) => TotpPage(
                 protocol: widget.protocol,
                 serverUrl: widget.serverUrl,
-                database: widget.database,
+                // Empty for a server that picks its own database: the code
+                // page signs in through the login form, which needs none.
+                database: _database,
                 username: _usernameController.text.trim(),
                 password: _passwordController.text.trim(),
               ),
@@ -396,7 +426,13 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
         }
         return;
       }
-      if (mounted) setState(() => _errorMessage = _mapError(e));
+      if (mounted) {
+        setState(
+          () => _errorMessage = e is ServerDatabaseSignInException
+              ? e.message
+              : _mapError(e),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }

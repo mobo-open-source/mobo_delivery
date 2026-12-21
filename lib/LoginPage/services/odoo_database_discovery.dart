@@ -3,6 +3,7 @@ import 'dart:convert' as convert;
 import 'package:http/http.dart' as http;
 import 'package:odoo_rpc/odoo_rpc.dart';
 
+import '../../core/network/device_user_agent.dart';
 import '../../core/security/self_signed.dart';
 
 /// Discovers the database of an Odoo server that will not list its databases.
@@ -653,6 +654,5 @@ class OdooDatabaseDiscovery {
     return null;
   }
 
-  static const String _userAgent =
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+  static String get _userAgent => DeviceUserAgent.value;
 }

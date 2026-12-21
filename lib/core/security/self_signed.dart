@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 
+import '../network/device_user_agent.dart';
+
 /// Maximum time to wait for a server response before failing with a
 /// [TimeoutException]. Generous, because some Odoo writes are heavy, but
 /// bounded so a screen can never wait forever.
@@ -19,6 +21,11 @@ const Duration kConnectionTimeout = Duration(seconds: 30);
 /// all, which is how a screen ends up on its loading state indefinitely. The
 /// body limit is a gap-between-chunks one, so a slow but progressing download
 /// still completes.
+///
+/// It also sends [DeviceUserAgent.value] as `User-Agent`, so Odoo's Devices
+/// list shows this phone as one "Android Mozilla" / "Iphone Mozilla" device
+/// instead of "Unknown Unknown". Only for the Odoo server: other hosts (app
+/// stores, maps) keep their own client.
 class SharedHttpClient extends http.BaseClient {
   SharedHttpClient(this._inner, this._timeout);
 
@@ -27,6 +34,7 @@ class SharedHttpClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    request.headers['User-Agent'] = DeviceUserAgent.value;
     final response = await _inner.send(request).timeout(_timeout);
     return http.StreamedResponse(
       response.stream.timeout(_timeout),

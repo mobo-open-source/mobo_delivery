@@ -1,6 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../LoginPage/services/auth_service.dart';
+import '../../LoginPage/services/odoo_server_database.dart';
 import '../../NavBars/Pickings/PickingFormPage/services/hive_service.dart';
 import '../company/session/company_session_manager.dart';
 import '../navigation/global_keys.dart';
@@ -192,7 +193,7 @@ class DatabaseExpiry {
     final urlHistory = prefs.getStringList('urlHistory') ?? [];
     final isGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
 
-    await prefs.clear();
+    await OdooServerDatabase.clearPreferencesKeepingDatabases(prefs);
 
     await prefs.setStringList('urlHistory', urlHistory);
     await prefs.setBool('hasSeenGetStarted', isGetStarted);
