@@ -83,6 +83,7 @@ Future<ExternalMapsApp?> showMapsAppPicker(
   );
 }
 
+/// One maps app in the picker sheet.
 class _MapsAppOption extends StatelessWidget {
   const _MapsAppOption({
     required this.icon,

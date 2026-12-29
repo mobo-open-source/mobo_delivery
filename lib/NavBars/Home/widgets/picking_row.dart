@@ -205,6 +205,7 @@ class _TileShell extends StatelessWidget {
   }
 }
 
+/// A label with its value.
 class _DetailRow extends StatelessWidget {
   final String label;
   final String value;

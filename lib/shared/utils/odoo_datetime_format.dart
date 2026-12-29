@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/company/session/company_session_manager.dart';
 
+/// Shows dates and times in the format of the user's Odoo language.
 class OdooDateTimeFormat {
   static const _kTimeFormatKey = 'odoo_time_format';
   static const _kDateFormatKey = 'odoo_date_format';

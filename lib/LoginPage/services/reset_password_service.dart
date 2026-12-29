@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 
+import '../../core/network/device_user_agent.dart';
+
 /// Service class that handles password reset requests.
 ///
 /// Supports:
@@ -60,8 +62,7 @@ class ResetPasswordService {
               .get(
                 Uri.parse('$cleanUrl$endpoint?db=$database'),
                 headers: {
-                  'User-Agent':
-                      'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36',
+                  'User-Agent': DeviceUserAgent.value,
                   'Accept':
                       'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
                   'Accept-Language': 'en-US,en;q=0.5',
@@ -126,8 +127,7 @@ class ResetPasswordService {
 
       final headers = {
         'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent':
-            'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36',
+        'User-Agent': DeviceUserAgent.value,
         'Accept':
             'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
         'Accept-Language': 'en-US,en;q=0.5',
@@ -541,6 +541,7 @@ class ResetPasswordService {
             headers: {
               'Content-Type': 'application/json',
               'Accept': 'application/json',
+              'User-Agent': DeviceUserAgent.value,
             },
             body: jsonEncode(signupBody),
           )
@@ -586,8 +587,7 @@ class ResetPasswordService {
                   ),
                 )
                 ..followRedirects = false
-                ..headers['User-Agent'] =
-                    'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36';
+                ..headers['User-Agent'] = DeviceUserAgent.value;
           final selectClient = http.Client();
           try {
             final streamed = await selectClient
@@ -605,8 +605,7 @@ class ResetPasswordService {
           .get(
             Uri.parse('$loginUrl?redirect=/web/login'),
             headers: {
-              'User-Agent':
-                  'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36',
+              'User-Agent': DeviceUserAgent.value,
               'Accept':
                   'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
               if (cookies.isNotEmpty)
@@ -626,8 +625,7 @@ class ResetPasswordService {
           .get(
             Uri.parse('$resetUrl?redirect=/web/login'),
             headers: {
-              'User-Agent':
-                  'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36',
+              'User-Agent': DeviceUserAgent.value,
               'Accept':
                   'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
               if (cookies.isNotEmpty)
@@ -663,8 +661,7 @@ class ResetPasswordService {
 
       final postHeaders = {
         'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent':
-            'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36',
+        'User-Agent': DeviceUserAgent.value,
         'Accept':
             'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
         'Origin': cleanUrl,

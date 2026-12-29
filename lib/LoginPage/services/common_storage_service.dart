@@ -3,7 +3,9 @@ import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../../core/company/session/renewed_session_ids.dart';
 import '../models/session_model.dart';
+import 'odoo_server_database.dart';
 import '../../shared/utils/server_url_utils.dart';
 
 /// Service class to handle persistent storage of user session,
@@ -17,7 +19,10 @@ class CommonStorageService {
     await prefs.setString('userName', session.userName ?? '');
     await prefs.setString('userLogin', session.userLogin ?? '');
     await prefs.setInt('userId', session.userId ?? 0);
-    await prefs.setString('sessionId', session.sessionId);
+    await prefs.setString(
+      'sessionId',
+      RenewedSessionIds.latest(session.sessionId),
+    );
     await prefs.setString('serverVersion', session.serverVersion ?? '');
     await prefs.setString('userLang', session.userLang ?? '');
     await prefs.setInt('partnerId', session.partnerId ?? 0);
@@ -80,7 +85,7 @@ class CommonStorageService {
   /// Clears all session and app data from SharedPreferences.
   Future<void> clearSession() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
+    await OdooServerDatabase.clearPreferencesKeepingDatabases(prefs);
     await const FlutterSecureStorage().delete(key: 'mapToken');
   }
 
@@ -128,6 +133,9 @@ class CommonStorageService {
     final accounts = await getAccounts();
 
     account['url'] = normalizeServerUrl(account['url']?.toString());
+    account['sessionId'] = RenewedSessionIds.latest(
+      (account['sessionId'] ?? '').toString(),
+    );
     accounts.removeWhere(
       (a) =>
           a['userLogin'] == account['userLogin'] &&
@@ -142,6 +150,29 @@ class CommonStorageService {
     accounts.add(account);
 
     await prefs.setString(_accountsKey, jsonEncode(accounts));
+  }
+
+  /// Puts [sessionId] into every saved account that still has [previousId],
+  /// after Odoo renewed that account's session.
+  Future<void> replaceAccountSessionId(
+    String previousId,
+    String sessionId,
+  ) async {
+    if (previousId.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    // Read and written without waiting in between, so an account saved
+    // meanwhile isn't lost.
+    final accountsJson = prefs.getString(_accountsKey);
+    if (accountsJson == null) return;
+    final accounts = jsonDecode(accountsJson) as List<dynamic>;
+    var changed = false;
+    for (final account in accounts) {
+      if (account is Map && account['sessionId'] == previousId) {
+        account['sessionId'] = sessionId;
+        changed = true;
+      }
+    }
+    if (changed) await prefs.setString(_accountsKey, jsonEncode(accounts));
   }
 
   /// Retrieves all saved accounts as a list of maps.
@@ -159,7 +190,7 @@ class CommonStorageService {
     List<String> urlHistory = prefs.getStringList('urlHistory') ?? [];
     bool hasSeenGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
 
-    await prefs.clear();
+    await OdooServerDatabase.clearPreferencesKeepingDatabases(prefs);
     await prefs.setStringList('urlHistory', urlHistory);
     await prefs.setBool('hasSeenGetStarted', hasSeenGetStarted);
     await const FlutterSecureStorage().delete(key: 'mapToken');

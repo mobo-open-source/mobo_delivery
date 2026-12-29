@@ -42,4 +42,26 @@ class SessionModel {
     this.version,
     this.allowedCompanyIds = const [],
   });
+
+  /// The same session under another id, or with another company selected.
+  SessionModel copyWith({
+    String? sessionId,
+    int? companyId,
+    List<int>? allowedCompanyIds,
+  }) => SessionModel(
+    sessionId: sessionId ?? this.sessionId,
+    userName: userName,
+    userLogin: userLogin,
+    userId: userId,
+    serverVersion: serverVersion,
+    userLang: userLang,
+    partnerId: partnerId,
+    userTimezone: userTimezone,
+    companyId: companyId ?? this.companyId,
+    companyName: companyName,
+    isSystem: isSystem,
+    isPortal: isPortal,
+    version: version,
+    allowedCompanyIds: allowedCompanyIds ?? this.allowedCompanyIds,
+  );
 }

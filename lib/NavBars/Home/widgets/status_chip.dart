@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 /// Pickings, Return and Documents lists.
 enum StatusChipKind { late_, waiting, ready, done }
 
+/// A picking's status as a small coloured chip.
 class StatusChip extends StatelessWidget {
   final StatusChipKind kind;
   final String label;

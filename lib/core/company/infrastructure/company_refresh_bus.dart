@@ -4,6 +4,7 @@ import 'dart:async';
 ///
 /// Uses broadcast stream so multiple widgets/services can listen.
 
+/// Tells the screens to load again after the company has changed.
 class CompanyRefreshBus {
   /// Broadcast controller to allow multiple subscribers.
   static final _controller = StreamController<void>.broadcast();

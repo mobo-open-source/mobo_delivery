@@ -61,39 +61,50 @@ class StatTile extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '$value',
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                      color: valueColor,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 1,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: labelColor,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 2,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle,
-                    style: TextStyle(fontSize: 11, color: subtitleColor),
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 2,
-                  ),
-                ],
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  // A short tile (small screen, large text) has no room for a
+                  // two-line caption under a two-line label.
+                  final roomy = constraints.maxHeight >= 120;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '$value',
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w700,
+                          color: valueColor,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                      ),
+                      const SizedBox(height: 4),
+                      Flexible(
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: labelColor,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: 2,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Flexible(
+                        child: Text(
+                          subtitle,
+                          style: TextStyle(fontSize: 11, color: subtitleColor),
+                          overflow: TextOverflow.ellipsis,
+                          maxLines: roomy ? 2 : 1,
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
             _IconSquare(icon: icon, fg: accentFg, bg: accentBg),
@@ -104,6 +115,7 @@ class StatTile extends StatelessWidget {
   }
 }
 
+/// The icon of a statistics tile on its coloured square.
 class _IconSquare extends StatelessWidget {
   final IconData icon;
   final Color fg;
