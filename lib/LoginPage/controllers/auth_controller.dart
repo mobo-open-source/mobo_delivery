@@ -59,8 +59,11 @@ class AuthController {
   ) async {
     if (authModel.isLoggedIn) {
       final problem = await AppInstallCheck().storedSessionProblem();
+      // The checks have found that the server ended the session: the app has
+      // signed out and opened the login screen by itself.
+      if (!await CompanySessionManager.isSessionValid()) return;
       if (problem != null) {
-        await CompanySessionManager.clearSessionData();
+        await CompanySessionManager.clearEndedSessionData();
         if (!context.mounted) return;
         CustomSnackbar.showError(
           context,

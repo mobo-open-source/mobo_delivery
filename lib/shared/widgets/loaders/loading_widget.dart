@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+/// A loading animation, on its own or as an overlay over the screen.
 class LoadingWidget extends StatelessWidget {
   const LoadingWidget({
     super.key,
@@ -125,4 +126,5 @@ class LoadingWidget extends StatelessWidget {
   }
 }
 
+/// The animations a [LoadingWidget] can show.
 enum LoadingVariant { staggeredDots, fourRotatingDots, threeArchedCircle }

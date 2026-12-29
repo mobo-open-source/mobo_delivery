@@ -3,6 +3,7 @@ import 'dart:convert' as convert;
 import 'package:http/http.dart' as http;
 import 'package:odoo_rpc/odoo_rpc.dart';
 
+import '../../core/network/device_user_agent.dart';
 import '../../core/security/self_signed.dart';
 
 /// Discovers the database of an Odoo server that will not list its databases.
@@ -292,7 +293,7 @@ class OdooDatabaseDiscovery {
         // makes: the default client has no connect or response limit, so a
         // server that accepts the connection and then stalls would hang this
         // probe — and the login screen behind it — indefinitely.
-        final rpcClient = OdooClient(cleanUrl, httpClient: ioClient);
+        final rpcClient = OdooClient(cleanUrl, httpClient: odooRpcClient);
 
         final info = await rpcClient
             .callRPC('/web/session/get_session_info', 'call', {})
@@ -653,6 +654,5 @@ class OdooDatabaseDiscovery {
     return null;
   }
 
-  static const String _userAgent =
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+  static String get _userAgent => DeviceUserAgent.value;
 }

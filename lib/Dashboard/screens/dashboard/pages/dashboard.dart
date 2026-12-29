@@ -1,10 +1,10 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:odoo_delivery_app/shared/widgets/dialogs/app_update_alert.dart';
 import 'package:flutter/services.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:provider/provider.dart';
 import '../../../../NavBars/MapBox/services/route_navigation_bus.dart';
 import '../../../../StoreToOffline/pending_sync_service.dart';
 import '../../../../StoreToOffline/sync_center_page.dart';
@@ -104,197 +104,208 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return BlocProvider(
-      create: (_) => DashboardBloc(DashboardStorageService(), (url, session) {
-        return OdooDashboardService(url, session);
-      })..add(InitializeDashboard(widget.initialIndex)),
-      child: BlocBuilder<DashboardBloc, DashboardState>(
-        builder: (context, state) {
-          final bloc = context.read<DashboardBloc>();
+    // The update check sits on this screen: it is reached only after sign-in
+    // and the app lock, so the dialog never covers either.
+    return AppUpdateAlert(
+      child: BlocProvider(
+        create: (_) => DashboardBloc(DashboardStorageService(), (url, session) {
+          return OdooDashboardService(url, session);
+        })..add(InitializeDashboard(widget.initialIndex)),
+        child: BlocBuilder<DashboardBloc, DashboardState>(
+          builder: (context, state) {
+            final bloc = context.read<DashboardBloc>();
 
-          final currentPage = state.pages[state.currentIndex];
+            final currentPage = state.pages[state.currentIndex];
 
-          return ValueListenableBuilder<bool>(
-            valueListenable: RouteNavigationBus.isNavigating,
-            builder: (context, isNavigating, _) {
-              final hideAppBar =
-                  isNavigating && currentPage['title'] == 'Route';
-              return WillPopScope(
-                onWillPop: () async {
-                  final bloc = context.read<DashboardBloc>();
-                  if (state.currentIndex != 0) {
-                    bloc.add(ChangeTab(0));
+            return ValueListenableBuilder<bool>(
+              valueListenable: RouteNavigationBus.isNavigating,
+              builder: (context, isNavigating, _) {
+                final hideAppBar =
+                    isNavigating && currentPage['title'] == 'Route';
+                return WillPopScope(
+                  onWillPop: () async {
+                    final bloc = context.read<DashboardBloc>();
+                    if (state.currentIndex != 0) {
+                      bloc.add(ChangeTab(0));
+                      return false;
+                    }
+                    SystemNavigator.pop();
                     return false;
-                  }
-                  SystemNavigator.pop();
-                  return false;
-                },
-                child: Scaffold(
-                  backgroundColor: isDark ? Colors.grey[900] : Colors.grey[50],
-                  appBar: hideAppBar
-                      ? null
-                      : AppBar(
-                          forceMaterialTransparency: true,
-                          title: Text(
-                            currentPage['title'],
-                            style: TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.w600,
-                              color: isDark ? Colors.white : Colors.black,
+                  },
+                  child: Scaffold(
+                    backgroundColor: isDark
+                        ? Colors.grey[900]
+                        : Colors.grey[50],
+                    appBar: hideAppBar
+                        ? null
+                        : AppBar(
+                            forceMaterialTransparency: true,
+                            title: Text(
+                              currentPage['title'],
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w600,
+                                color: isDark ? Colors.white : Colors.black,
+                              ),
                             ),
-                          ),
-                          automaticallyImplyLeading: false,
-                          backgroundColor: isDark
-                              ? Colors.grey[900]
-                              : Colors.grey[50],
-                          actions: [
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                ValueListenableBuilder<int>(
-                                  valueListenable:
-                                      PendingSyncService.instance.pendingCount,
-                                  builder: (context, count, _) {
-                                    if (count <= 0)
-                                      return const SizedBox.shrink();
-                                    return IconButton(
-                                      tooltip: 'Offline sync ($count pending)',
-                                      onPressed: () {
-                                        Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (_) =>
-                                                const SyncCenterPage(),
+                            automaticallyImplyLeading: false,
+                            backgroundColor: isDark
+                                ? Colors.grey[900]
+                                : Colors.grey[50],
+                            actions: [
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  ValueListenableBuilder<int>(
+                                    valueListenable: PendingSyncService
+                                        .instance
+                                        .pendingCount,
+                                    builder: (context, count, _) {
+                                      if (count <= 0)
+                                        return const SizedBox.shrink();
+                                      return IconButton(
+                                        tooltip:
+                                            'Offline sync ($count pending)',
+                                        onPressed: () {
+                                          Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                              builder: (_) =>
+                                                  const SyncCenterPage(),
+                                            ),
+                                          ).then(
+                                            (_) => PendingSyncService.instance
+                                                .refreshCount(),
+                                          );
+                                        },
+                                        icon: Badge(
+                                          label: Text('$count'),
+                                          backgroundColor:
+                                              AppStyle.primaryColor,
+                                          child: Icon(
+                                            HugeIcons.strokeRoundedCloudUpload,
+                                            color: isDark
+                                                ? Colors.white70
+                                                : Colors.black54,
                                           ),
-                                        ).then(
-                                          (_) => PendingSyncService.instance
-                                              .refreshCount(),
-                                        );
-                                      },
-                                      icon: Badge(
-                                        label: Text('$count'),
-                                        backgroundColor: AppStyle.primaryColor,
-                                        child: Icon(
-                                          HugeIcons.strokeRoundedCloudUpload,
-                                          color: isDark
-                                              ? Colors.white70
-                                              : Colors.black54,
                                         ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                                CompanySelectorWidget(
-                                  onCompanyChanged: () async {
-                                    if (!context.mounted) return;
-                                    final provider = context
-                                        .read<CompanyProvider>();
-                                    final companyName =
-                                        provider.selectedCompany?['name']
-                                            ?.toString() ??
-                                        'company';
-                                    bloc.add(RefreshUserProfile());
-                                    CompanyRefreshBus.notify();
-
-                                    CustomSnackbar.showSuccess(
-                                      context,
-                                      'Switched to $companyName',
-                                    );
-                                  },
-                                ),
-                                Container(
-                                  margin: const EdgeInsets.only(right: 8),
-                                  child: IconButton(
-                                    icon: OdooAvatar(
-                                      key: ValueKey(
-                                        'avatar_${state.profilePicBytes != null ? "image" : "placeholder"}',
-                                      ),
-                                      imageBytes: state.profilePicBytes,
-                                      size: 32,
-                                      iconSize: 18,
-                                      borderRadius: BorderRadius.circular(16),
-                                      placeholderColor: isDark
-                                          ? Colors.grey[800]
-                                          : Colors.grey[300],
-                                      iconColor: isDark
-                                          ? Colors.white70
-                                          : Colors.black54,
-                                    ),
-                                    onPressed: () async {
-                                      await Navigator.push(
-                                        context,
-                                        PageRouteBuilder(
-                                          pageBuilder: (_, __, ___) =>
-                                              Configuration(
-                                                profileImageBytes:
-                                                    state.profilePicBytes,
-                                                userName: state.userName,
-                                                mail: state.mail,
-                                              ),
-                                          transitionDuration: const Duration(
-                                            milliseconds: 300,
-                                          ),
-                                          reverseTransitionDuration:
-                                              const Duration(milliseconds: 300),
-                                          transitionsBuilder:
-                                              (
-                                                context,
-                                                animation,
-                                                secondaryAnimation,
-                                                child,
-                                              ) {
-                                                return FadeTransition(
-                                                  opacity: animation,
-                                                  child: child,
-                                                );
-                                              },
-                                        ),
-                                      ).then((_) {
-                                        bloc.add(RefreshUserProfile());
-                                      });
+                                      );
                                     },
                                   ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
+                                  CompanySelectorWidget(
+                                    onCompanyChanged: () async {
+                                      if (!context.mounted) return;
+                                      final provider = context
+                                          .read<CompanyProvider>();
+                                      final companyName =
+                                          provider.selectedCompany?['name']
+                                              ?.toString() ??
+                                          'company';
+                                      bloc.add(RefreshUserProfile());
+                                      CompanyRefreshBus.notify();
 
-                  body: Column(
-                    children: [
-                      if (!state.isServerReachable)
-                        _OfflineBanner(
-                          onRetry: () => bloc.add(RefreshUserProfile()),
-                        ),
-                      Expanded(
-                        child: state.isLoading
-                            ? const SizedBox.expand()
-                            : IndexedStack(
-                                index: state.currentIndex,
-                                children: state.pages
-                                    .map<Widget>(
-                                      (p) =>
-                                          p['route'] as Widget? ??
-                                          const SizedBox.shrink(),
-                                    )
-                                    .toList(),
+                                      CustomSnackbar.showSuccess(
+                                        context,
+                                        'Switched to $companyName',
+                                      );
+                                    },
+                                  ),
+                                  Container(
+                                    margin: const EdgeInsets.only(right: 8),
+                                    child: IconButton(
+                                      icon: OdooAvatar(
+                                        key: ValueKey(
+                                          'avatar_${state.profilePicBytes != null ? "image" : "placeholder"}',
+                                        ),
+                                        imageBytes: state.profilePicBytes,
+                                        size: 32,
+                                        iconSize: 18,
+                                        borderRadius: BorderRadius.circular(16),
+                                        placeholderColor: isDark
+                                            ? Colors.grey[800]
+                                            : Colors.grey[300],
+                                        iconColor: isDark
+                                            ? Colors.white70
+                                            : Colors.black54,
+                                      ),
+                                      onPressed: () async {
+                                        await Navigator.push(
+                                          context,
+                                          PageRouteBuilder(
+                                            pageBuilder: (_, __, ___) =>
+                                                Configuration(
+                                                  profileImageBytes:
+                                                      state.profilePicBytes,
+                                                  userName: state.userName,
+                                                  mail: state.mail,
+                                                ),
+                                            transitionDuration: const Duration(
+                                              milliseconds: 300,
+                                            ),
+                                            reverseTransitionDuration:
+                                                const Duration(
+                                                  milliseconds: 300,
+                                                ),
+                                            transitionsBuilder:
+                                                (
+                                                  context,
+                                                  animation,
+                                                  secondaryAnimation,
+                                                  child,
+                                                ) {
+                                                  return FadeTransition(
+                                                    opacity: animation,
+                                                    child: child,
+                                                  );
+                                                },
+                                          ),
+                                        ).then((_) {
+                                          bloc.add(RefreshUserProfile());
+                                        });
+                                      },
+                                    ),
+                                  ),
+                                ],
                               ),
-                      ),
-                    ],
-                  ),
+                            ],
+                          ),
 
-                  bottomNavigationBar: DashboardBottomNavBar(
-                    currentIndex: state.currentIndex,
-                    pages: state.pages,
-                    onTap: (index) {
-                      context.read<DashboardBloc>().add(ChangeTab(index));
-                    },
+                    body: Column(
+                      children: [
+                        if (!state.isServerReachable)
+                          _OfflineBanner(
+                            onRetry: () => bloc.add(RefreshUserProfile()),
+                          ),
+                        Expanded(
+                          child: state.isLoading
+                              ? const SizedBox.expand()
+                              : IndexedStack(
+                                  index: state.currentIndex,
+                                  children: state.pages
+                                      .map<Widget>(
+                                        (p) =>
+                                            p['route'] as Widget? ??
+                                            const SizedBox.shrink(),
+                                      )
+                                      .toList(),
+                                ),
+                        ),
+                      ],
+                    ),
+
+                    bottomNavigationBar: DashboardBottomNavBar(
+                      currentIndex: state.currentIndex,
+                      pages: state.pages,
+                      onTap: (index) {
+                        context.read<DashboardBloc>().add(ChangeTab(index));
+                      },
+                    ),
                   ),
-                ),
-              );
-            },
-          );
-        },
+                );
+              },
+            );
+          },
+        ),
       ),
     );
   }

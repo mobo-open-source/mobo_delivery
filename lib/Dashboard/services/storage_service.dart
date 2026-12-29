@@ -4,6 +4,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../../LoginPage/models/session_model.dart';
+import '../../LoginPage/services/odoo_server_database.dart';
+import '../../core/company/session/renewed_session_ids.dart';
 import '../../shared/utils/server_url_utils.dart';
 import '../../NavBars/Pickings/PickingFormPage/services/hive_service.dart';
 
@@ -31,7 +33,10 @@ class DashboardStorageService {
     await prefs.setString('userName', session.userName ?? '');
     await prefs.setString('userLogin', session.userLogin ?? '');
     await prefs.setInt('userId', session.userId ?? 0);
-    await prefs.setString('sessionId', session.sessionId);
+    await prefs.setString(
+      'sessionId',
+      RenewedSessionIds.latest(session.sessionId),
+    );
     await prefs.setString('serverVersion', session.serverVersion ?? '');
     await prefs.setString('userLang', session.userLang ?? '');
     await prefs.setInt('partnerId', session.partnerId ?? 0);
@@ -92,7 +97,7 @@ class DashboardStorageService {
   /// Does **not** preserve onboarding flags — use [clearAllData] for that.
   Future<void> clearSession() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
+    await OdooServerDatabase.clearPreferencesKeepingDatabases(prefs);
     await const FlutterSecureStorage().delete(key: 'mapToken');
   }
 
@@ -159,6 +164,9 @@ class DashboardStorageService {
     final accounts = await getAccounts();
 
     account['url'] = normalizeServerUrl(account['url']?.toString());
+    account['sessionId'] = RenewedSessionIds.latest(
+      (account['sessionId'] ?? '').toString(),
+    );
     accounts.removeWhere((a) => _isSameAccount(a, account));
 
     if (!account.containsKey('image')) {
@@ -231,7 +239,7 @@ class DashboardStorageService {
     List<String> urlHistory = prefs.getStringList('urlHistory') ?? [];
     bool hasSeenGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
 
-    await prefs.clear();
+    await OdooServerDatabase.clearPreferencesKeepingDatabases(prefs);
     await prefs.setStringList('urlHistory', urlHistory);
     await prefs.setBool('hasSeenGetStarted', hasSeenGetStarted);
 

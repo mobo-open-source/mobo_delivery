@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../../LoginPage/models/session_model.dart';
 import '../../LoginPage/services/auth_service.dart';
 import '../../LoginPage/services/storage_service.dart';
 import '../../LoginPage/views/totp_page.dart';
@@ -500,6 +499,15 @@ class _ConfigurationState extends State<Configuration> {
         url: user['url'] ?? '',
         database: user['database'] ?? '',
       );
+      // Nothing on the device could end its session once it is gone, so it
+      // is ended on the server now rather than left live in Odoo's Devices.
+      unawaited(
+        CompanySessionManager.endServerSession(
+          url: (user['url'] ?? '').toString(),
+          database: (user['database'] ?? '').toString(),
+          sessionId: (user['sessionId'] ?? '').toString(),
+        ),
+      );
       if (mounted) setState(() {});
     } catch (e) {
       if (mounted) {
@@ -636,6 +644,21 @@ class _ConfigurationState extends State<Configuration> {
   }
 
   Future<void> _switchAccount(Map<String, dynamic> user) async {
+    // Until the switch is over, nothing a screen underneath learns about the
+    // account being left may sign anyone out.
+    CompanySessionManager.beginAccountFlow();
+    try {
+      // Odoo may just have ended the session in use. The login screen opens in
+      // place of this page then, and the switch would get in its way.
+      await CompanySessionManager.signOutFinished();
+      if (!await CompanySessionManager.isSessionValid() || !mounted) return;
+      await _runSwitch(user);
+    } finally {
+      CompanySessionManager.endAccountFlow();
+    }
+  }
+
+  Future<void> _runSwitch(Map<String, dynamic> user) async {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     final rootNavigator = Navigator.of(context, rootNavigator: true);
@@ -736,6 +759,31 @@ class _ConfigurationState extends State<Configuration> {
       return;
     }
 
+    // A saved session the server has ended is not replaced by a password
+    // sign-in (the user may have logged it out in Odoo on purpose): the
+    // switch fails before anything of the current account changes.
+    final savedSessionId = (user['sessionId'] as String? ?? '').trim();
+    if (savedSessionId.isNotEmpty) {
+      bool alive;
+      try {
+        alive = await CompanySessionManager.isServerSessionAlive(
+          url: url,
+          sessionId: savedSessionId,
+          userId: int.tryParse('${user['userId']}'),
+        ).timeout(const Duration(seconds: 20));
+      } catch (_) {
+        await abort('Could not reach $url. Verify the server and try again.');
+        return;
+      }
+      if (!alive) {
+        await abort(
+          'Could not sign in as $displayName — its saved session has '
+          'expired. Please add the account again.',
+        );
+        return;
+      }
+    }
+
     final storedPassword = await SecureStorageService().getPassword(
       url: url,
       database: database,
@@ -749,138 +797,73 @@ class _ConfigurationState extends State<Configuration> {
       return;
     }
 
-    final prevSession = await CompanySessionManager.getCurrentSession();
-    final prefs = await SharedPreferences.getInstance();
-    final prevUrl = prefs.getString('url');
-    final prevDatabase =
-        prefs.getString('selectedDatabase') ?? prefs.getString('database');
-
+    // Nothing of the current account has changed so far, and nothing does
+    // until the new session is confirmed: a failure needs no undoing.
+    var switched = false;
+    String? reason;
     try {
-      await storageService.saveSession(
-        SessionModel(
-          sessionId: user['sessionId'] ?? '',
-          userName: user['userName'],
-          userLogin: userLogin,
-          userId: user['userId'],
-          serverVersion: user['serverVersion'],
-          userLang: user['userLang'],
-          partnerId: user['partnerId'],
-          userTimezone: user['userTimezone'],
-          companyId: user['companyId'],
-          companyName: user['companyName'],
-          isSystem: user['isSystem'] ?? false,
-          allowedCompanyIds:
-              (user['allowedCompanyIds'] as List?)?.cast<int>() ?? [],
-        ),
-      );
-      await storageService.saveLoginState(
-        isLoggedIn: true,
+      switched = await CompanySessionManager.loginAndSaveSession(
+        serverUrl: url,
         database: database,
-        url: url,
+        userLogin: userLogin,
+        password: storedPassword,
+        // The saved session, which Odoo has just confirmed. The password signs
+        // in only for an account saved without one: anywhere else it would
+        // undo a session the user ended in Odoo, and ask an account with
+        // two-factor sign-in for a new code at every switch.
+        session_Id: savedSessionId.isEmpty ? null : savedSessionId,
+        timeout: const Duration(seconds: 20),
       );
-      await prefs.remove('selected_company_id');
-      await prefs.remove('selected_allowed_company_ids');
-      await CompanySessionManager.clearSessionCache();
+    } on TimeoutException {
+      reason =
+          'Server took too long to confirm the session. Account was not switched.';
+    } on NoInternetException {
+      reason = 'No internet connection. Connect and try switching again.';
+    } on ServerUnreachableException {
+      reason = 'Could not reach $url. Verify the server and try again.';
     } catch (e) {
-      await _rollbackSwitch(prevSession, prevUrl, prevDatabase);
-      await abort('Could not prepare account switch: ${_extractReason(e)}');
-      return;
-    }
-
-    bool reauthOk = false;
-    String? reauthReason;
-
-    /// Resumes the account via its previously saved Odoo session id, if any.
-    ///
-    /// A password re-authentication is what makes Odoo demand a fresh TOTP
-    /// code, so switching to a two-factor account by password every time
-    /// meant being asked for a code every time. Resuming the session already
-    /// established for this account (still valid on the server) needs no
-    /// password and cannot trigger that challenge — matching how switching
-    /// accounts already behaves on Odoo's own web client.
-    /// Why the resume attempt failed, kept so it can be reported if the
-    /// password fallback then fails too. Discarding it meant the user was
-    /// shown only the second failure's message — and when that one was
-    /// generic, nothing at all was left to diagnose from.
-    String? resumeFailure;
-
-    Future<bool> tryResumeSavedSession() async {
-      final savedSessionId = (user['sessionId'] as String? ?? '').trim();
-      if (savedSessionId.isEmpty) return false;
-      try {
-        return await CompanySessionManager.loginAndSaveSession(
-          serverUrl: url,
-          database: database,
-          userLogin: userLogin,
-          password: storedPassword,
-          session_Id: savedSessionId,
-        ).timeout(const Duration(seconds: 20));
-      } on TimeoutException {
-        resumeFailure = 'saved session took too long to confirm';
-        return false;
-      } catch (e) {
-        resumeFailure = _rawReason(e);
-        return false;
-      }
-    }
-
-    reauthOk = await tryResumeSavedSession();
-
-    if (!reauthOk) {
-      try {
-        reauthOk = await CompanySessionManager.loginAndSaveSession(
-          serverUrl: url,
-          database: database,
-          userLogin: userLogin,
-          password: storedPassword,
-        ).timeout(const Duration(seconds: 20));
-      } on TimeoutException {
-        reauthReason =
-            'Server took too long to confirm the session. Account was not switched.';
-      } on NoInternetException {
-        reauthReason =
-            'No internet connection. Connect and try switching again.';
-      } on ServerUnreachableException {
-        reauthReason = 'Could not reach $url. Verify the server and try again.';
-      } catch (e) {
-        if (isTwoFactorChallenge(e)) {
-          await _rollbackSwitch(prevSession, prevUrl, prevDatabase);
-          closeDialog();
-          if (!mounted) return;
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => TotpPage(
-                protocol: '',
-                serverUrl: url,
-                database: database,
-                username: userLogin,
-                password: storedPassword,
-              ),
+      if (isTwoFactorChallenge(e)) {
+        final previous = await CompanySessionManager.currentSignIn();
+        closeDialog();
+        if (!mounted) return;
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => TotpPage(
+              protocol: '',
+              serverUrl: url,
+              database: database,
+              username: userLogin,
+              password: storedPassword,
+              previousSignIn: previous,
             ),
-          );
-          return;
-        }
-        reauthReason =
-            'Could not sign in to $displayName: ${_extractReason(e)}';
+          ),
+        );
+        return;
       }
+      reason = 'Could not sign in to $displayName: ${_extractReason(e)}';
     }
 
-    if (!reauthOk) {
-      await _rollbackSwitch(prevSession, prevUrl, prevDatabase);
-      var message =
-          reauthReason ??
-          'Could not sign in to $displayName. Account was not switched.';
-      if (resumeFailure != null && !message.contains(resumeFailure!)) {
-        message = '$message (saved session: $resumeFailure)';
-      }
-      await abort(message);
+    if (!switched) {
+      await abort(
+        reason ??
+            'Could not sign in to $displayName. Account was not switched.',
+      );
       return;
     }
+
+    // The companies selected in the account just left.
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('selected_company_id');
+    await prefs.remove('selected_allowed_company_ids');
 
     await _refreshSavedSessionId(user, url, database);
 
-    await HiveService().clearAllData();
+    try {
+      await HiveService().clearAllData();
+    } catch (_) {
+      // The switch is done; the dialog must close whatever the cache does.
+    }
 
     closeDialog();
     if (!mounted) return;
@@ -923,27 +906,6 @@ class _ConfigurationState extends State<Configuration> {
         'url': url,
         'database': database,
       });
-    } catch (_) {}
-  }
-
-  /// Restores the previous account's session prefs after a failed switch.
-  Future<void> _rollbackSwitch(
-    SessionModel? prevSession,
-    String? prevUrl,
-    String? prevDatabase,
-  ) async {
-    try {
-      if (prevSession != null) {
-        await storageService.saveSession(prevSession);
-      }
-      if (prevUrl != null && prevDatabase != null) {
-        await storageService.saveLoginState(
-          isLoggedIn: true,
-          database: prevDatabase,
-          url: prevUrl,
-        );
-      }
-      await CompanySessionManager.clearSessionCache();
     } catch (_) {}
   }
 

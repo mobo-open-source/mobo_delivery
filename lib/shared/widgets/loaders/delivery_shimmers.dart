@@ -21,6 +21,7 @@ Widget _box({
   ),
 );
 
+/// Placeholder for one picking in a list.
 class PickingCardShimmer extends StatelessWidget {
   const PickingCardShimmer({super.key, required this.isDark});
   final bool isDark;
@@ -86,6 +87,7 @@ class PickingCardShimmer extends StatelessWidget {
   }
 }
 
+/// Placeholder shown while the pickings are loading.
 class PickingListShimmer extends StatelessWidget {
   const PickingListShimmer({super.key, this.itemCount = 6});
   final int itemCount;
@@ -102,6 +104,7 @@ class PickingListShimmer extends StatelessWidget {
   }
 }
 
+/// Placeholder for the page controls above a list.
 class PaginationBarShimmer extends StatelessWidget {
   const PaginationBarShimmer({super.key});
 
@@ -135,6 +138,7 @@ class PaginationBarShimmer extends StatelessWidget {
   }
 }
 
+/// Placeholder for one return in a list.
 class ReturnCardShimmer extends StatelessWidget {
   const ReturnCardShimmer({super.key, required this.isDark});
   final bool isDark;
@@ -210,6 +214,7 @@ class ReturnCardShimmer extends StatelessWidget {
   }
 }
 
+/// Placeholder shown while the returns are loading.
 class ReturnListShimmer extends StatelessWidget {
   const ReturnListShimmer({super.key, this.itemCount = 6});
   final int itemCount;
@@ -226,6 +231,7 @@ class ReturnListShimmer extends StatelessWidget {
   }
 }
 
+/// Placeholder for one picking in the attachments list.
 class AttachmentPickingCardShimmer extends StatelessWidget {
   const AttachmentPickingCardShimmer({super.key, required this.isDark});
   final bool isDark;
@@ -269,6 +275,7 @@ class AttachmentPickingCardShimmer extends StatelessWidget {
   }
 }
 
+/// Placeholder shown while the attachments list is loading.
 class AttachmentPickingListShimmer extends StatelessWidget {
   const AttachmentPickingListShimmer({super.key, this.itemCount = 8});
   final int itemCount;
@@ -284,6 +291,7 @@ class AttachmentPickingListShimmer extends StatelessWidget {
   }
 }
 
+/// Placeholder shown while a picking's documents are loading.
 class PickingDocumentPageShimmer extends StatelessWidget {
   const PickingDocumentPageShimmer({super.key, required this.isDark});
   final bool isDark;
@@ -406,6 +414,7 @@ class PickingDocumentPageShimmer extends StatelessWidget {
   }
 }
 
+/// Placeholder shown while a picking's details are loading.
 class PickingDetailShimmer extends StatelessWidget {
   const PickingDetailShimmer({super.key, required this.isDark});
   final bool isDark;

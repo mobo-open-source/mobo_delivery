@@ -1,7 +1,6 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../LoginPage/services/auth_service.dart';
-import '../../NavBars/Pickings/PickingFormPage/services/hive_service.dart';
 import '../company/session/company_session_manager.dart';
 import '../navigation/global_keys.dart';
 import '../../shared/utils/odoo_version.dart';
@@ -39,6 +38,10 @@ class DatabaseExpiry {
   /// on a patchy field connection is a visible delay for a value that moves
   /// once a year.
   static const Duration _recheckInterval = Duration(minutes: 30);
+
+  /// How long the stored session's date may take. The app start waits for it,
+  /// and a silent server must not keep the app on its loading screen.
+  static const Duration _checkTimeout = Duration(seconds: 15);
 
   static DateTime? _lastCheck;
   static bool _enforcing = false;
@@ -150,15 +153,18 @@ class DatabaseExpiry {
 
     _enforcing = true;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      if (!(prefs.getBool('isLoggedIn') ?? false)) return false;
+      final account = await CompanySessionManager.accountInUse();
+      if (account == null) return false;
 
+      final prefs = await SharedPreferences.getInstance();
       final expired = await isExpired(
         serverUrl: prefs.getString('url') ?? '',
         sessionId: prefs.getString('sessionId') ?? '',
-      );
+      ).timeout(_checkTimeout, onTimeout: () => false);
       _lastCheck = DateTime.now();
       if (!expired) return false;
+      // The date is that of the account that was in use when it was asked for.
+      if (await CompanySessionManager.accountInUse() != account) return false;
 
       await clearExpiredSession();
 
@@ -180,24 +186,8 @@ class DatabaseExpiry {
   /// Mirrors `CompanySessionManager.logout` minus its dialog and navigation,
   /// so it can be used from a splash screen or a lifecycle callback where no
   /// dialog can be shown.
-  static Future<void> clearExpiredSession() async {
-    await CompanySessionManager.clearSessionCache();
-    try {
-      final hiveService = HiveService();
-      await hiveService.initialize();
-      await hiveService.clearAllData();
-    } catch (_) {}
-
-    final prefs = await SharedPreferences.getInstance();
-    final urlHistory = prefs.getStringList('urlHistory') ?? [];
-    final isGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
-
-    await prefs.clear();
-
-    await prefs.setStringList('urlHistory', urlHistory);
-    await prefs.setBool('hasSeenGetStarted', isGetStarted);
-    await prefs.setBool('isLoggedIn', false);
-  }
+  static Future<void> clearExpiredSession() =>
+      CompanySessionManager.clearSessionData();
 
   /// Forgets the last check, so the next call asks the server again.
   static void reset() => _lastCheck = null;

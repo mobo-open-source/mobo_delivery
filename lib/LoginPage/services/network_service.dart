@@ -1,14 +1,16 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../../core/network/device_user_agent.dart';
+
 /// What a server said when asked for its database list.
 ///
 /// The distinction that matters is whether an Odoo server answered at all.
 /// A mistyped address fails at the transport or returns something that is not
 /// JSON-RPC; only Odoo replies to `/web/database/list` with a well-formed
 /// envelope, so an `error` in that envelope is positive proof of a real Odoo
-/// server that is declining to list — which is the one case where asking the
-/// user to type a database name is reasonable.
+/// server that is declining to list — which is the one case that can end in
+/// Odoo's own "database manager has been disabled" message.
 class DatabaseListResult {
   const DatabaseListResult._(this.databases, this.listingDisabled);
 
@@ -43,7 +45,7 @@ class NotAnOdooServerException implements Exception {
 /// Handles network communication with the Odoo server.
 class NetworkService {
   /// Upper bound on the whole database-list request.
-  static const Duration _databaseListTimeout = Duration(seconds: 20);
+  static const Duration _databaseListTimeout = Duration(seconds: 15);
 
   /// Asks [url] for its database list.
   ///
@@ -69,6 +71,9 @@ class NetworkService {
         ..badCertificateCallback =
             (X509Certificate cert, String host, int port) => true;
 
+      // Forced, so a request given up on doesn't keep its connection.
+      void close() => httpClient.close(force: true);
+
       // Bounded end to end. `connectionTimeout` only limits the TCP connect:
       // waiting for the response headers and reading the body had no limit at
       // all, so a server that accepted the connection and then stalled left
@@ -78,7 +83,9 @@ class NetworkService {
           Uri.parse('$normalizedUrl/web/database/list'),
         );
 
-        request.headers.set('Content-Type', 'application/json');
+        request.headers
+          ..set('Content-Type', 'application/json')
+          ..set(HttpHeaders.userAgentHeader, DeviceUserAgent.value);
         request.write(
           jsonEncode({
             'jsonrpc': '2.0',
@@ -90,7 +97,7 @@ class NetworkService {
 
         final response = await request.close();
         return response.transform(utf8.decoder).join();
-      }().timeout(_databaseListTimeout).whenComplete(httpClient.close);
+      }().timeout(_databaseListTimeout).whenComplete(close);
     } catch (e) {
       throw NotAnOdooServerException(e);
     }

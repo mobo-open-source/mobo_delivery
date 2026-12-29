@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../core/company/session/renewed_session_ids.dart';
 import '../models/session_model.dart';
 
 /// Service class responsible for handling local storage operations
@@ -30,7 +31,10 @@ class StorageService {
     await prefs.setString('userName', session.userName ?? '');
     await prefs.setString('userLogin', session.userLogin ?? '');
     await prefs.setInt('userId', session.userId ?? 0);
-    await prefs.setString('sessionId', session.sessionId);
+    await prefs.setString(
+      'sessionId',
+      RenewedSessionIds.latest(session.sessionId),
+    );
     await prefs.setString('serverVersion', session.serverVersion ?? '');
     await prefs.setString('userLang', session.userLang ?? '');
     await prefs.setInt('partnerId', session.partnerId ?? 0);
@@ -44,6 +48,10 @@ class StorageService {
     await prefs.setBool('isSystem', session.isSystem);
     await prefs.setBool('isPortal', session.isPortal);
     await prefs.setInt('version', session.version ?? 0);
+    await prefs.setStringList(
+      'allowed_company_ids',
+      session.allowedCompanyIds.map((id) => id.toString()).toList(),
+    );
   }
 
   /// Saves login state information to local storage.

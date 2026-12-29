@@ -54,6 +54,15 @@ class _GetStartedScreenState extends State<GetStartedScreen> {
 
   int currentIndex = 0;
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Decode the slides up front so autoplay never shows a blank page.
+    for (final data in onboardingData) {
+      precacheImage(AssetImage(data['image']!), context, onError: (_, _) {});
+    }
+  }
+
   /// Marks this onboarding screen as already viewed using SharedPreferences.
   ///
   /// Sets 'hasSeenGetStarted' flag to true so the screen is skipped on future launches.

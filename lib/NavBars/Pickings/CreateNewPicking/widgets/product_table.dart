@@ -5,6 +5,7 @@ import 'package:hugeicons/hugeicons.dart';
 import '../../../../shared/utils/globals.dart';
 import '../models/stock_move.dart';
 
+/// The products of a new picking, with a button to add more.
 class ProductTable extends StatelessWidget {
   final List<StockMoveModel> moveProducts;
   final VoidCallback onAddLine;

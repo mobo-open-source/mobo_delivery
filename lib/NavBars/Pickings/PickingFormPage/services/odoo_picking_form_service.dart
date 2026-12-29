@@ -1220,7 +1220,13 @@ class OdooPickingFormService {
 
       final uri = Uri.parse('$baseUrl/report/pdf/$reportName/$pickingId');
       final response = await ioClient
-          .get(uri, headers: {'Cookie': 'session_id=$sessionId'})
+          .get(
+            uri,
+            headers: {
+              'Cookie': 'session_id=$sessionId',
+              ...skipSessionRotationHeader,
+            },
+          )
           .timeout(const Duration(seconds: 60));
 
       final bytes = response.bodyBytes;
