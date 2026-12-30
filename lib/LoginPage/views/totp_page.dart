@@ -14,6 +14,7 @@ import '../../core/security/self_signed.dart';
 import '../../core/session/database_expiry.dart';
 import '../../shared/utils/globals.dart';
 import '../../shared/widgets/buttons/mobo_button.dart';
+import '../../shared/widgets/snackbar.dart';
 import '../widgets/login_button.dart';
 import '../services/app_install_check.dart';
 import '../services/common_storage_service.dart';
@@ -33,6 +34,10 @@ class TotpPage extends StatefulWidget {
   final String password;
   final String protocol;
 
+  /// The account that stays in use if this one may not use the app, when it is
+  /// being added or switched to. Null when it is the first to sign in.
+  final SignIn? previousSignIn;
+
   const TotpPage({
     super.key,
     required this.serverUrl,
@@ -40,6 +45,7 @@ class TotpPage extends StatefulWidget {
     required this.username,
     required this.password,
     required this.protocol,
+    this.previousSignIn,
   });
 
   @override
@@ -126,6 +132,7 @@ class _TotpPageState extends State<TotpPage> {
   @override
   void initState() {
     super.initState();
+    CompanySessionManager.beginAccountFlow();
     _activeServerUrl = _withDefaultScheme(widget.serverUrl);
     _startLoadTimeout();
     _clearStaleCookies();
@@ -484,8 +491,8 @@ class _TotpPageState extends State<TotpPage> {
   ///   4. Waits for the DOM to settle on a result (error banner or logged in)
   ///   5. Asks [_saveSessionData] — the sole source of truth on whether the
   ///      code was correct — to validate the resulting session and save it
-  ///   6. Navigates (or shows a portal/module-missing dialog) only if that
-  ///      validation succeeded
+  ///   6. Opens the dashboard only if that validation succeeded and the
+  ///      account may use the app (see [_accountMayUseApp])
   ///
   /// Shows appropriate error messages on failure.
   Future<void> _submitTotp() async {
@@ -566,52 +573,85 @@ class _TotpPageState extends State<TotpPage> {
         return;
       }
 
-      if (mounted) {
-        final currentSession = await CompanySessionManager.getCurrentSession();
-        if (currentSession != null && currentSession.isPortal) {
-          await CompanySessionManager.clearSessionData();
-          Navigator.pushNamedAndRemoveUntil(
-            context,
-            '/login',
-            (route) => false,
-          );
-          if (mounted) showPortalUserDialog(context);
-          return;
-        }
-
-        final checker = AppInstallCheck();
-        final isInstalled = await checker.checkRequiredModules();
-
-        if (!isInstalled) {
-          await CompanySessionManager.clearSessionData();
-
-          Navigator.pushNamedAndRemoveUntil(
-            context,
-            '/login',
-            (route) => false,
-          );
-          if (mounted) {
-            showModuleMissingDialog(context);
-          }
-          return;
-        } else {
-          Navigator.pushReplacement(
-            context,
-            PageRouteBuilder(
-              pageBuilder: (_, __, ___) => const Dashboard(),
-              transitionDuration: const Duration(milliseconds: 300),
-              transitionsBuilder: (_, a, __, c) =>
-                  FadeTransition(opacity: a, child: c),
-            ),
-          );
-        }
-      }
+      if (!mounted) return;
+      // Nothing may stay underneath: an open account screen would keep the
+      // session checks off for as long as the app runs.
+      Navigator.pushAndRemoveUntil(
+        context,
+        PageRouteBuilder(
+          pageBuilder: (_, __, ___) => const Dashboard(),
+          transitionDuration: const Duration(milliseconds: 300),
+          transitionsBuilder: (_, a, __, c) =>
+              FadeTransition(opacity: a, child: c),
+        ),
+        (route) => false,
+      );
     } catch (e) {
       setState(() {
         _error = 'Authentication failed. Please try again.';
       });
     } finally {
       if (mounted) setState(() => _verifying = false);
+    }
+  }
+
+  /// Whether the account that has just signed in may use the app. One that may
+  /// not is signed out again, with the reason on screen.
+  Future<bool> _accountMayUseApp() async {
+    final session = await CompanySessionManager.getCurrentSession();
+    if (session != null && session.isPortal) {
+      await _turnAway(
+        'This account is a portal user and cannot use this app.',
+        dialog: showPortalUserDialog,
+      );
+      return false;
+    }
+
+    switch (await AppInstallCheck().evaluateAccess()) {
+      case AccessCheckStatus.ok:
+        return true;
+      case AccessCheckStatus.moduleMissing:
+        await _turnAway(
+          'The Inventory app is not installed on this database.',
+          dialog: showModuleMissingDialog,
+        );
+      case AccessCheckStatus.noInventoryAccess:
+        await _turnAway(
+          'This account does not have access to the Inventory app.',
+        );
+      case AccessCheckStatus.unverified:
+        await _turnAway(AppInstallCheck.unverifiedMessage);
+    }
+    return false;
+  }
+
+  /// Undoes the sign-in and tells the user why: with [dialog] on the login
+  /// screen, or with [reason] over the account that stays in use.
+  Future<void> _turnAway(
+    String reason, {
+    void Function(BuildContext context)? dialog,
+  }) async {
+    final previous = widget.previousSignIn;
+    if (previous == null) {
+      await CompanySessionManager.clearEndedSessionData();
+    } else {
+      await CompanySessionManager.restoreSignIn(previous);
+    }
+    if (!mounted) return;
+
+    final navigator = Navigator.of(context);
+    if (previous == null) {
+      navigator.pushNamedAndRemoveUntil('/login', (route) => false);
+    } else {
+      navigator.pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const Dashboard()),
+        (route) => false,
+      );
+    }
+    if (previous == null && dialog != null) {
+      dialog(context);
+    } else {
+      CustomSnackbar.showError(context, reason);
     }
   }
 
@@ -708,7 +748,8 @@ class _TotpPageState extends State<TotpPage> {
           userLogin: widget.username.trim(),
           password: widget.password.trim(),
           session_Id: sessionId,
-        ).timeout(const Duration(seconds: 20));
+          timeout: const Duration(seconds: 20),
+        );
       } on DatabaseExpiredException {
         // The code was right; the database behind it is out of subscription.
         setState(() {
@@ -723,6 +764,10 @@ class _TotpPageState extends State<TotpPage> {
         });
         return false;
       }
+
+      // Before the account is saved, so one that is turned away leaves
+      // nothing behind.
+      if (!await _accountMayUseApp()) return false;
 
       await _saveUrlHistory(
         protocol: widget.protocol,
@@ -774,12 +819,11 @@ class _TotpPageState extends State<TotpPage> {
 
       await prefs.remove('logoutAction');
 
-      await prefs.setString('sessionId', sessionId!);
+      // Not the session itself: the sign-in has stored it, and Odoo may have
+      // replaced or ended it since.
       await prefs.setString('username', widget.username);
-      await prefs.setString('url', _activeServerUrl);
       await prefs.setString('database', database);
       await prefs.setBool('logoutAction', false);
-      await prefs.setBool('isLoggedIn', true);
       await prefs.setString('lastUsername', widget.username.trim());
 
       await prefs.setInt(
@@ -1061,6 +1105,7 @@ class _TotpPageState extends State<TotpPage> {
 
   @override
   void dispose() {
+    CompanySessionManager.endAccountFlow();
     _loadTimeoutTimer?.cancel();
     _webController?.dispose();
     _totpController.dispose();

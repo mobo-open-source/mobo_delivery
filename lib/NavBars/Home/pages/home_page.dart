@@ -53,6 +53,8 @@ class HomePage extends StatelessWidget {
   }
 }
 
+/// The home page's content: the figures and the pickings that need
+/// attention.
 class _HomeView extends StatelessWidget {
   const _HomeView();
 
@@ -146,6 +148,7 @@ class _HomeView extends StatelessWidget {
   }
 }
 
+/// The figures of the home page's overview.
 class _StatGrid extends StatelessWidget {
   final HomeState state;
   const _StatGrid({required this.state});
@@ -234,6 +237,7 @@ class _StatGrid extends StatelessWidget {
   }
 }
 
+/// Lays out [children] in equal columns.
 class _Grid extends StatelessWidget {
   final List<Widget> children;
   const _Grid({required this.children});
@@ -286,6 +290,7 @@ class _Grid extends StatelessWidget {
   }
 }
 
+/// The pickings that are late or waiting.
 class _AttentionList extends StatelessWidget {
   final HomeState state;
   const _AttentionList({required this.state});

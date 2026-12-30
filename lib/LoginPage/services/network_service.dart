@@ -45,7 +45,7 @@ class NotAnOdooServerException implements Exception {
 /// Handles network communication with the Odoo server.
 class NetworkService {
   /// Upper bound on the whole database-list request.
-  static const Duration _databaseListTimeout = Duration(seconds: 20);
+  static const Duration _databaseListTimeout = Duration(seconds: 15);
 
   /// Asks [url] for its database list.
   ///
@@ -71,6 +71,9 @@ class NetworkService {
         ..badCertificateCallback =
             (X509Certificate cert, String host, int port) => true;
 
+      // Forced, so a request given up on doesn't keep its connection.
+      void close() => httpClient.close(force: true);
+
       // Bounded end to end. `connectionTimeout` only limits the TCP connect:
       // waiting for the response headers and reading the body had no limit at
       // all, so a server that accepted the connection and then stalled left
@@ -94,7 +97,7 @@ class NetworkService {
 
         final response = await request.close();
         return response.transform(utf8.decoder).join();
-      }().timeout(_databaseListTimeout).whenComplete(httpClient.close);
+      }().timeout(_databaseListTimeout).whenComplete(close);
     } catch (e) {
       throw NotAnOdooServerException(e);
     }

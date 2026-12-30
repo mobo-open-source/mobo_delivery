@@ -6,7 +6,6 @@ import 'package:hugeicons/hugeicons.dart';
 import '../../../shared/widgets/buttons/mobo_button.dart';
 import '../../../shared/widgets/loaders/loading_widget.dart';
 import '../../../LoginPage/widgets/login_button.dart';
-import 'package:odoo_delivery_app/Dashboard/screens/SwitchAccount/server_url_screen.dart';
 import 'package:odoo_delivery_app/Dashboard/screens/dashboard/pages/dashboard.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -17,9 +16,7 @@ import '../../../LoginPage/services/odoo_server_database.dart';
 import '../../../core/session/database_expiry.dart';
 import '../../../shared/utils/odoo_error_message.dart';
 import '../../../LoginPage/views/totp_page.dart';
-import '../../../core/company/services/connectivity_service.dart';
 import '../../../core/company/session/company_session_manager.dart';
-import '../../../core/security/secure_storage_service.dart';
 import '../../../core/security/self_signed.dart';
 import '../../../shared/utils/globals.dart';
 import '../../services/storage_service.dart';
@@ -75,10 +72,6 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
   bool _isLoading = false;
   bool _isPasswordVisible = false;
   String? _errorMessage;
-  String? _previousUrl;
-  String? _previousDatabase;
-  String? _previousSessionId;
-  bool _hadPreviousSession = false;
 
   /// [SwitchCredentialsScreen.database], or the name the sign-in learnt for a
   /// [SwitchCredentialsScreen.serverPicksDatabase] server.
@@ -88,7 +81,6 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
   void initState() {
     super.initState();
     CompanySessionManager.beginAccountFlow();
-    _loadPreviousSessionData();
   }
 
   @override
@@ -97,18 +89,11 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
     super.dispose();
   }
 
-  Future<void> _loadPreviousSessionData() async {
-    final prefs = await SharedPreferences.getInstance();
-
-    if (widget.session != null &&
-        widget.session.sessionId != null &&
-        widget.session.sessionId!.isNotEmpty) {
-      _hadPreviousSession = true;
-      _previousUrl = prefs.getString('url');
-      _previousDatabase = prefs.getString('selectedDatabase');
-      _previousSessionId = widget.session.sessionId;
-    }
-  }
+  /// Goes back to the account that was in use before one that may not use the
+  /// app signed in.
+  Future<void> _turnAway(SignIn? previous) => previous == null
+      ? CompanySessionManager.clearEndedSessionData()
+      : CompanySessionManager.restoreSignIn(previous);
 
   /// Saves server URL details into local URL history storage.
   ///
@@ -204,12 +189,15 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
         signedInSessionId = signedIn.sessionId;
       }
 
+      // Read before the sign-in replaces it.
+      final previous = await CompanySessionManager.currentSignIn();
       final success = await CompanySessionManager.loginAndSaveSession(
         serverUrl: url,
         database: _database,
         userLogin: _usernameController.text.trim(),
         password: _passwordController.text.trim(),
         session_Id: signedInSessionId,
+        timeout: const Duration(seconds: 20),
       );
 
       if (!success) throw Exception("Authentication failed.");
@@ -217,46 +205,25 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
       final session = await CompanySessionManager.getCurrentSession();
 
       if (session != null && session.isPortal) {
-        if (_hadPreviousSession &&
-            _previousUrl != null &&
-            _previousDatabase != null) {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('url', _previousUrl!);
-          await prefs.setString('database', _previousDatabase!);
-          await prefs.setString('selectedDatabase', _previousDatabase!);
-          await prefs.setString('sessionId', _previousSessionId!);
-          await prefs.setString('userName', widget.session.userName ?? '');
-          await prefs.setString('userLogin', widget.session.userLogin ?? '');
-          await prefs.setInt('userId', widget.session.userId ?? 0);
-          await prefs.setString(
-            'serverVersion',
-            widget.session.serverVersion ?? '',
-          );
-          await prefs.setString('userLang', widget.session.userLang ?? '');
-          await prefs.setInt('partnerId', widget.session.partnerId ?? 0);
-          await prefs.setString(
-            'userTimezone',
-            widget.session.userTimezone ?? '',
-          );
-          if (widget.session.companyId != null) {
-            await prefs.setInt('companyId', widget.session.companyId!);
-          } else {
-            await prefs.remove('companyId');
-          }
-          await prefs.setString(
-            'company_name',
-            widget.session.companyName ?? '',
-          );
-          await prefs.setBool('isSystem', widget.session.isSystem);
-          await prefs.setInt('version', widget.session.version ?? 0);
-          await prefs.setStringList(
-            'allowed_company_ids',
-            widget.session.allowedCompanyIds.map((e) => e.toString()).toList(),
-          );
-          await CompanySessionManager.clearSessionCache();
-          await CompanySessionManager.forceRefreshFromPrefs();
+        await _turnAway(previous);
+        if (mounted) showPortalUserDialog(context);
+        return;
+      }
+
+      // Before the account is saved, so one that is turned away leaves
+      // nothing behind.
+      final access = await AppInstallCheck().evaluateAccess();
+      // The user may have left this screen by now; the account in use stays.
+      if (access != AccessCheckStatus.ok || !mounted) {
+        await _turnAway(previous);
+        if (!mounted) return;
+        if (access == AccessCheckStatus.noInventoryAccess) {
+          showInventoryAccessDialog(context);
+        } else if (access == AccessCheckStatus.moduleMissing) {
+          showModuleMissingDialog(context);
+        } else {
+          setState(() => _errorMessage = AppInstallCheck.unverifiedMessage);
         }
-        if (context.mounted) showPortalUserDialog(context);
         return;
       }
 
@@ -311,96 +278,24 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
         _usernameController.text.trim(),
       );
 
-      if (context.mounted) {
-        final checker = AppInstallCheck();
-        final access = await checker.evaluateAccess();
-        final isInstalled = access == AccessCheckStatus.ok;
-        if (!isInstalled) {
-          await prefs.remove('lastUsername');
-          await storageService.removeAccount(
-            userLogin: session?.userLogin ?? '',
-            userName: session?.userName ?? '',
-            userId: session?.userId ?? 0,
-            url: url,
-            database: _database,
-          );
-
-          await SecureStorageService().deletePassword(
-            url: url,
-            database: _database,
-            username: session?.userLogin ?? '',
-          );
-          if (_hadPreviousSession &&
-              _previousUrl != null &&
-              _previousDatabase != null) {
-            await prefs.setString('url', _previousUrl!);
-            await prefs.setString('database', _previousDatabase!);
-            await prefs.setString('selectedDatabase', _previousDatabase!);
-            await prefs.setString('sessionId', _previousSessionId!);
-            await prefs.setString('userName', widget.session.userName!);
-            await prefs.setString('userLogin', widget.session.userLogin!);
-            await prefs.setInt('userId', widget.session.userId!);
-            await prefs.setString(
-              'serverVersion',
-              widget.session.serverVersion!,
-            );
-            await prefs.setString('userLang', widget.session.userLang!);
-            await prefs.setInt('partnerId', widget.session.partnerId!);
-            await prefs.setString('userTimezone', widget.session.userTimezone!);
-            await prefs.setInt('companyId', widget.session.companyId!);
-            await prefs.setString('company_name', widget.session.companyName!);
-            await prefs.setBool('isSystem', widget.session.isSystem);
-            await prefs.setInt('version', widget.session.version!);
-            await prefs.setStringList(
-              'allowed_company_ids',
-              widget.session.allowedCompanyIds
-                  .map((e) => e.toString())
-                  .toList(),
-            );
-
-            await CompanySessionManager.clearSessionCache();
-            await CompanySessionManager.forceRefreshFromPrefs();
-            ConnectivityService.instance.setCurrentServerUrl(_previousUrl!);
-
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (context) => ServerUrlScreen(
-                  serverUrl: _previousUrl!,
-                  database: _previousDatabase!,
-                  session: widget.session,
-                ),
-              ),
-            );
-            if (context.mounted) {
-              if (access == AccessCheckStatus.noInventoryAccess) {
-                showInventoryAccessDialog(context);
-              } else {
-                showModuleMissingDialog(context);
-              }
-            }
-            return;
-          }
-        } else {
-          Navigator.of(context).pushAndRemoveUntil(
-            PageRouteBuilder(
-              pageBuilder: (context, animation, secondaryAnimation) =>
-                  const Dashboard(),
-              transitionDuration: const Duration(milliseconds: 300),
-              reverseTransitionDuration: const Duration(milliseconds: 300),
-              transitionsBuilder:
-                  (context, animation, secondaryAnimation, child) {
-                    return FadeTransition(opacity: animation, child: child);
-                  },
-            ),
-            (route) => false,
-          );
-        }
-      }
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        PageRouteBuilder(
+          pageBuilder: (context, animation, secondaryAnimation) =>
+              const Dashboard(),
+          transitionDuration: const Duration(milliseconds: 300),
+          reverseTransitionDuration: const Duration(milliseconds: 300),
+          transitionsBuilder: (context, animation, secondaryAnimation, child) {
+            return FadeTransition(opacity: animation, child: child);
+          },
+        ),
+        (route) => false,
+      );
     } catch (e) {
       if (e is TwoFactorRequiredException ||
           e is ServerDatabaseTwoFactorRequired) {
-        if (context.mounted) {
+        final previous = await CompanySessionManager.currentSignIn();
+        if (mounted) {
           Navigator.push(
             context,
             MaterialPageRoute(
@@ -412,6 +307,7 @@ class _SwitchCredentialsScreenState extends State<SwitchCredentialsScreen> {
                 database: _database,
                 username: _usernameController.text.trim(),
                 password: _passwordController.text.trim(),
+                previousSignIn: previous,
               ),
             ),
           );

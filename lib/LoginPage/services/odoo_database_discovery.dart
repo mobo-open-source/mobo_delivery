@@ -293,7 +293,7 @@ class OdooDatabaseDiscovery {
         // makes: the default client has no connect or response limit, so a
         // server that accepts the connection and then stalls would hang this
         // probe — and the login screen behind it — indefinitely.
-        final rpcClient = OdooClient(cleanUrl, httpClient: ioClient);
+        final rpcClient = OdooClient(cleanUrl, httpClient: odooRpcClient);
 
         final info = await rpcClient
             .callRPC('/web/session/get_session_info', 'call', {})

@@ -5,7 +5,6 @@ import 'package:odoo_delivery_app/shared/widgets/dialogs/app_update_alert.dart';
 import 'package:flutter/services.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:provider/provider.dart';
 import '../../../../NavBars/MapBox/services/route_navigation_bus.dart';
 import '../../../../StoreToOffline/pending_sync_service.dart';
 import '../../../../StoreToOffline/sync_center_page.dart';
@@ -26,7 +25,6 @@ import '../bloc/dashboard_state.dart';
 import '../widgets/dashboard_bottom_nav_bar.dart';
 import '../../../../shared/widgets/odoo_avatar.dart';
 import '../../../../core/company/services/connectivity_service.dart';
-import '../../../../shared/widgets/dialogs/app_update_alert.dart';
 
 /// Main dashboard screen of the delivery / logistics application.
 ///

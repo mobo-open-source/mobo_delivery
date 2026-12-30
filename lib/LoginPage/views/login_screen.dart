@@ -45,6 +45,16 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _isLoading = false;
   String? _errorMessage;
   Timer? _debounce;
+
+  /// Counts the lookups, and the edits that outdate one. The address is looked
+  /// up while it is being typed, and the lookup of a half-typed one can fail
+  /// long after the full address was found: only the latest may report.
+  int _serverCheck = 0;
+
+  /// The address as of its last edit. The field reports every move of the
+  /// cursor too, and that is no edit.
+  String _lastAddress = '';
+
   final _formKey = GlobalKey<FormState>();
   bool showError = false;
   List<String> _urlSuggestions = [];
@@ -109,7 +119,26 @@ class _LoginScreenState extends State<LoginScreen> {
 
     _urlSuggestions = _urlSuggestions.toSet().toList();
 
-    setState(() {});
+    if (mounted) setState(() {});
+  }
+
+  /// Drops what was found for the previous address, and outdates a lookup that
+  /// is still running. An edit takes effect at once: Next can't go on with the
+  /// server that was found before it.
+  void _addressEdited() {
+    _debounce?.cancel();
+    _serverCheck++;
+    _lastAddress = _urlController.text;
+    setState(() {
+      _isLoading = _lastAddress.trim().isNotEmpty;
+      showError = false;
+      _errorMessage = null;
+      _databases = [];
+      _selectedDatabase = null;
+      _workingProtocol = null;
+      _serverPicksDatabase = false;
+      _databaseSettled = false;
+    });
   }
 
   /// Debounced listener that triggers database fetch when URL input changes.
@@ -117,27 +146,10 @@ class _LoginScreenState extends State<LoginScreen> {
   /// Waits ~1s after typing stops before making network request to avoid
   /// excessive calls during rapid typing. Immediately clears error state.
   void _onUrlChanged() {
-    if (_suppressUrlChange) return;
-    setState(() {
-      _isLoading = true;
-      showError = false;
-      _errorMessage = null;
-      _databases = [];
-      _selectedDatabase = null;
-      _serverPicksDatabase = false;
-      _databaseSettled = false;
-    });
-    if (_debounce?.isActive ?? false) _debounce!.cancel();
-    _debounce = Timer(const Duration(seconds: 1), () async {
-      final url = _urlController.text.trim();
-      if (url.isNotEmpty) {
-        await _fetchDatabaseList();
-      } else {
-        setState(() {
-          _isLoading = false;
-        });
-      }
-    });
+    if (_suppressUrlChange || _urlController.text == _lastAddress) return;
+    _addressEdited();
+    if (_lastAddress.trim().isEmpty) return;
+    _debounce = Timer(const Duration(seconds: 1), _fetchDatabaseList);
   }
 
   /// Fetches available Odoo databases from the provided server URL.
@@ -151,14 +163,20 @@ class _LoginScreenState extends State<LoginScreen> {
   /// database is discovered from the server itself. Offering a free-text box
   /// instead accepted any value and only failed later at sign-in, which is
   /// what sent testers back to the login page with no explanation.
-  Future<bool> _resolveDefaultDatabase(String baseUrl, String protocol) async {
+  ///
+  /// This and the two methods below return true as well once [outdated]: the
+  /// lookup that replaced this one sets the form.
+  Future<bool> _resolveDefaultDatabase(
+    String baseUrl,
+    String protocol,
+    bool Function() outdated,
+  ) async {
     try {
       final defaultDb = await OdooDatabaseDiscovery.getDefaultDatabase(
         baseUrl,
-      ).timeout(const Duration(seconds: 20));
+      ).timeout(const Duration(seconds: 15));
+      if (outdated()) return true;
       if (defaultDb == null || defaultDb.isEmpty) return false;
-      if (!mounted) return false;
-      if (_currentAddress != baseUrl) return true;
       setState(() {
         _workingProtocol = protocol;
         _databases = [defaultDb];
@@ -169,23 +187,25 @@ class _LoginScreenState extends State<LoginScreen> {
       });
       return true;
     } catch (_) {
-      return false;
+      return outdated();
     }
   }
 
   /// Switches to [_serverPicksDatabase] when the server at [baseUrl], whose
   /// list is hidden, picks its own database. Returns whether it did.
-  Future<bool> _useServerPickedDatabase(String baseUrl, String protocol) async {
+  Future<bool> _useServerPickedDatabase(
+    String baseUrl,
+    String protocol,
+    bool Function() outdated,
+  ) async {
     // Checked over the same client the sign-in itself uses, so this mode is
     // only offered where that sign-in can go through.
-    if (!await OdooServerDatabase.serverPicksDatabase(
+    final picksDatabase = await OdooServerDatabase.serverPicksDatabase(
       baseUrl,
       client: ioClient,
-    )) {
-      return false;
-    }
-    if (!mounted) return false;
-    if (_currentAddress != baseUrl) return true;
+    ).timeout(const Duration(seconds: 15), onTimeout: () => false);
+    if (outdated()) return true;
+    if (!picksDatabase) return false;
     setState(() {
       _workingProtocol = protocol;
       _databases = [];
@@ -201,11 +221,15 @@ class _LoginScreenState extends State<LoginScreen> {
   /// Settles on the database last signed into on [baseUrl]'s server, as a
   /// browser falls back to the one in its session cookie. Only for a server
   /// that hides its list and picks no database itself. Returns whether there
-  /// was one; a changed address is left to the check for the new one.
-  Future<bool> _useRememberedDatabase(String baseUrl, String protocol) async {
+  /// was one.
+  Future<bool> _useRememberedDatabase(
+    String baseUrl,
+    String protocol,
+    bool Function() outdated,
+  ) async {
     final remembered = await OdooServerDatabase.rememberedDatabase(baseUrl);
+    if (outdated()) return true;
     if (remembered == null) return false;
-    if (!mounted || _currentAddress != baseUrl) return true;
     setState(() {
       _workingProtocol = protocol;
       _databases = [remembered];
@@ -218,20 +242,15 @@ class _LoginScreenState extends State<LoginScreen> {
     return true;
   }
 
-  /// The scheme and host a lookup started now would check, so a finished one
-  /// can tell whether the user has moved on to another server meanwhile.
-  String get _currentAddress {
-    final raw = _urlController.text.trim();
-    final match = RegExp(r'^(https?://)', caseSensitive: false).firstMatch(raw);
-    final host = match != null ? raw.substring(match.group(0)!.length) : raw;
-    return '$selectedProtocol$host';
-  }
-
   Future<void> _fetchDatabaseList() async {
+    final check = ++_serverCheck;
+    bool outdated() => !mounted || check != _serverCheck;
+
     try {
       setState(() {
         _isLoading = true;
-        _databases.clear();
+        _databases = [];
+        _selectedDatabase = null;
         _errorMessage = null;
         _workingProtocol = null;
         _serverPicksDatabase = false;
@@ -258,6 +277,7 @@ class _LoginScreenState extends State<LoginScreen> {
           final listing = await widget.networkService.fetchDatabaseList(
             '$protocol$host',
           );
+          if (outdated()) return;
 
           if (listing.databases.isNotEmpty) {
             setState(() {
@@ -275,14 +295,26 @@ class _LoginScreenState extends State<LoginScreen> {
 
           // Odoo answered but will not list. Discover the database from the
           // server itself first.
-          success = await _resolveDefaultDatabase('$protocol$host', protocol);
+          success = await _resolveDefaultDatabase(
+            '$protocol$host',
+            protocol,
+            outdated,
+          );
           if (success) break;
 
           // Nothing to choose when the server settles on a database itself,
           // or when one was signed into on it before.
           success =
-              await _useServerPickedDatabase('$protocol$host', protocol) ||
-              await _useRememberedDatabase('$protocol$host', protocol);
+              await _useServerPickedDatabase(
+                '$protocol$host',
+                protocol,
+                outdated,
+              ) ||
+              await _useRememberedDatabase(
+                '$protocol$host',
+                protocol,
+                outdated,
+              );
           if (success) break;
 
           if (listing.listingDisabled) {
@@ -301,6 +333,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
           lastError = Exception('No databases found on this server.');
         } on NotAnOdooServerException catch (error) {
+          if (outdated()) return;
           // Nothing confirmed this address is an Odoo server, so it is far
           // more likely to be a typo.
           lastError = error.reason;
@@ -308,11 +341,20 @@ class _LoginScreenState extends State<LoginScreen> {
           // still came from a server, and Odoo's own login page confirms it.
           if (error.reason is FormatException) {
             success =
-                await _useServerPickedDatabase('$protocol$host', protocol) ||
-                await _useRememberedDatabase('$protocol$host', protocol);
+                await _useServerPickedDatabase(
+                  '$protocol$host',
+                  protocol,
+                  outdated,
+                ) ||
+                await _useRememberedDatabase(
+                  '$protocol$host',
+                  protocol,
+                  outdated,
+                );
             if (success) break;
           }
         } catch (error) {
+          if (outdated()) return;
           lastError = error;
         }
       }
@@ -327,6 +369,7 @@ class _LoginScreenState extends State<LoginScreen> {
         });
       }
     } catch (error) {
+      if (outdated()) return;
       setState(() {
         _errorMessage = _formatLoginError(error);
         _databases = [];
@@ -334,9 +377,11 @@ class _LoginScreenState extends State<LoginScreen> {
         _selectedDatabase = null;
       });
     } finally {
-      setState(() {
-        _isLoading = false;
-      });
+      if (!outdated()) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
     }
   }
 
@@ -346,7 +391,13 @@ class _LoginScreenState extends State<LoginScreen> {
   /// and generic network failures.
   String _formatLoginError(dynamic error) {
     final errorStr = error.toString().toLowerCase();
-    if (errorStr.contains('html instead of json') ||
+    // First: the text of a TLS failure can fit a branch below that blames the
+    // network or the server.
+    if (errorStr.contains('handshakeexception') ||
+        errorStr.contains('certificateexception') ||
+        errorStr.contains('tlsexception')) {
+      return 'Secure connection failed. The server may not support HTTPS or has an invalid SSL certificate. Try switching to HTTP or contact your administrator.';
+    } else if (errorStr.contains('html instead of json') ||
         errorStr.contains('formatexception')) {
       return 'Server configuration issue. This may not be an Odoo server or the URL is incorrect.';
     } else if (errorStr.contains('invalid login') ||
@@ -379,8 +430,6 @@ class _LoginScreenState extends State<LoginScreen> {
       return 'Server error occurred. Please try again later or contact your administrator.';
     } else if (errorStr.contains('ssl') || errorStr.contains('certificate')) {
       return 'SSL connection failed. Try using HTTP instead of HTTPS.';
-    } else if (errorStr.contains('connection terminated during handshake')) {
-      return 'Secure connection failed. The server may not support HTTPS or has an invalid SSL certificate. Try switching to HTTP or contact your administrator.';
     } else {
       return 'Network error occurred. Please check your internet connection and server URL';
     }
@@ -654,8 +703,6 @@ class _LoginScreenState extends State<LoginScreen> {
             .toList();
       },
       onSelected: (String selection) async {
-        _debounce?.cancel();
-
         String hostOnly = selection;
         final match = RegExp(
           r'^(https?://)',
@@ -673,21 +720,18 @@ class _LoginScreenState extends State<LoginScreen> {
             text: hostOnly,
             selection: TextSelection.collapsed(offset: hostOnly.length),
           );
+          _lastAddress = hostOnly;
           _urlFocusNode.unfocus();
           _suppressUrlChange = false;
         });
 
-        setState(() {
-          _isLoading = true;
-          showError = false;
-          _errorMessage = null;
-          _databases = [];
-          _selectedDatabase = null;
-        });
-
-        await _fetchDatabaseList();
-
-        _debounce?.cancel();
+        // Looked up at once, also while another address is being looked up.
+        _addressEdited();
+        final lookup = _fetchDatabaseList();
+        final check = _serverCheck;
+        await lookup;
+        // Not once the user has moved on to another address or protocol.
+        if (!mounted || check != _serverCheck) return;
 
         if (_urlHistory.containsKey(selection)) {
           final entry = _urlHistory[selection]!;
@@ -781,15 +825,14 @@ class _LoginScreenState extends State<LoginScreen> {
                                 )
                                 .toList(),
                             onChanged: (value) {
-                              setState(() {
-                                selectedProtocol = value!;
-                                _loadUrlHistory();
-
-                                onChanged?.call(controller.text);
-                                if (_urlController.text.isNotEmpty) {
-                                  _fetchDatabaseList();
-                                }
-                              });
+                              if (value == null) return;
+                              selectedProtocol = value;
+                              _loadUrlHistory();
+                              _addressEdited();
+                              onChanged?.call(controller.text);
+                              if (_urlController.text.trim().isNotEmpty) {
+                                _fetchDatabaseList();
+                              }
                             },
                             buttonStyleData: ButtonStyleData(
                               padding: const EdgeInsets.symmetric(

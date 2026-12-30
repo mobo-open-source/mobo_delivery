@@ -3,6 +3,7 @@ import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../../core/company/session/renewed_session_ids.dart';
 import '../models/session_model.dart';
 import 'odoo_server_database.dart';
 import '../../shared/utils/server_url_utils.dart';
@@ -18,7 +19,10 @@ class CommonStorageService {
     await prefs.setString('userName', session.userName ?? '');
     await prefs.setString('userLogin', session.userLogin ?? '');
     await prefs.setInt('userId', session.userId ?? 0);
-    await prefs.setString('sessionId', session.sessionId);
+    await prefs.setString(
+      'sessionId',
+      RenewedSessionIds.latest(session.sessionId),
+    );
     await prefs.setString('serverVersion', session.serverVersion ?? '');
     await prefs.setString('userLang', session.userLang ?? '');
     await prefs.setInt('partnerId', session.partnerId ?? 0);
@@ -129,6 +133,9 @@ class CommonStorageService {
     final accounts = await getAccounts();
 
     account['url'] = normalizeServerUrl(account['url']?.toString());
+    account['sessionId'] = RenewedSessionIds.latest(
+      (account['sessionId'] ?? '').toString(),
+    );
     accounts.removeWhere(
       (a) =>
           a['userLogin'] == account['userLogin'] &&
@@ -145,25 +152,22 @@ class CommonStorageService {
     await prefs.setString(_accountsKey, jsonEncode(accounts));
   }
 
-  /// Stores [sessionId] in the saved account for [userLogin] on [url] and
-  /// [database], after Odoo rotated that account's session.
-  ///
-  /// Does nothing when no such account is saved.
-  Future<void> updateAccountSessionId({
-    required String url,
-    required String database,
-    required String userLogin,
-    required String sessionId,
-  }) async {
+  /// Puts [sessionId] into every saved account that still has [previousId],
+  /// after Odoo renewed that account's session.
+  Future<void> replaceAccountSessionId(
+    String previousId,
+    String sessionId,
+  ) async {
+    if (previousId.isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
-    final accounts = await getAccounts();
-    final target = normalizeServerUrl(url);
+    // Read and written without waiting in between, so an account saved
+    // meanwhile isn't lost.
+    final accountsJson = prefs.getString(_accountsKey);
+    if (accountsJson == null) return;
+    final accounts = jsonDecode(accountsJson) as List<dynamic>;
     var changed = false;
     for (final account in accounts) {
-      if (account['userLogin'] == userLogin &&
-          normalizeServerUrl(account['url']?.toString()) == target &&
-          account['database'] == database &&
-          account['sessionId'] != sessionId) {
+      if (account is Map && account['sessionId'] == previousId) {
         account['sessionId'] = sessionId;
         changed = true;
       }

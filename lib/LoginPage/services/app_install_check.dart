@@ -1,9 +1,17 @@
 import '../../core/company/session/company_session_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Whether an account may use the app, and if not, why.
 enum AccessCheckStatus { ok, moduleMissing, noInventoryAccess, unverified }
 
+/// Checks that the Inventory app is installed and that the user has access
+/// to it.
 class AppInstallCheck {
+  /// What a sign-in says for [AccessCheckStatus.unverified].
+  static const String unverifiedMessage =
+      'The server did not answer when your access to the Inventory app was '
+      'checked. Please try again.';
+
   /// The Inventory menu's external id, present on Odoo 17 through 20.
   static const _moduleProbe = <dynamic>['stock', 'menu_stock_root'];
 
@@ -40,12 +48,15 @@ class AppInstallCheck {
   static bool _isMissingExternalId(Object error) =>
       error.toString().toLowerCase().contains('external id not found');
 
+  /// Whether the user has one of the Inventory groups, or null when that is
+  /// not known. A no counts only once every group has been answered: the
+  /// question the server failed on may have been the one with a yes.
   Future<bool?> _hasStockAccess() async {
     final prefs = await SharedPreferences.getInstance();
     final int? userId = prefs.getInt('userId');
     final int majorVersion = prefs.getInt('version') ?? 0;
 
-    bool sawDefiniteFalse = false;
+    bool unanswered = false;
 
     for (final group in _stockUserGroups) {
       try {
@@ -64,10 +75,12 @@ class AppInstallCheck {
               };
         final result = await CompanySessionManager.callKwWithCompany(payload);
         if (result == true) return true;
-        if (result == false) sawDefiniteFalse = true;
-      } catch (_) {}
+        if (result != false) unanswered = true;
+      } catch (_) {
+        unanswered = true;
+      }
     }
-    return sawDefiniteFalse ? false : null;
+    return unanswered ? null : false;
   }
 
   /// What the module and the group add up to, for a sign-in.

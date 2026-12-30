@@ -69,3 +69,22 @@ devtools_options.yaml
 *.code-workspace
 check_elf_alignment.sh
 coverage/
+
+# Signing keys and certificates
+key.properties
+*.p12
+*.pem
+*.mobileprovision
+
+# Local configuration and API keys
+.env.*
+!.env.example
+google-services.json
+GoogleService-Info.plist
+
+# Archives, builds and dumps
+*.zip
+*.apk
+*.aab
+*.hprof
+.kotlin/

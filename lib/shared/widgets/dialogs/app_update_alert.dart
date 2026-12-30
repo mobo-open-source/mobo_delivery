@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:upgrader/upgrader.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/colors/app_colors.dart';
 import '../../utils/app_theme.dart';
@@ -58,6 +59,19 @@ class AppUpdateAlert extends UpgradeAlert {
 class _AppUpdateAlertState extends UpgradeAlertState {
   @override
   bool onCanPop() => !widget.upgrader.blocked();
+
+  /// Hands the link to the App Store app on iOS. The package opens it in a
+  /// Safari sheet inside this app, which can't show an App Store page.
+  @override
+  void onUserUpdated(BuildContext context, bool shouldPop) {
+    final url = widget.upgrader.currentAppStoreListingURL;
+    if (!widget.upgrader.state.upgraderOS.isIOS || url == null) {
+      super.onUserUpdated(context, shouldPop);
+      return;
+    }
+    launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication).ignore();
+    if (shouldPop) popNavigator(context);
+  }
 
   @override
   Widget alertDialog(

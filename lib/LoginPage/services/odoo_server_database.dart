@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/security/self_signed.dart';
+
 /// Odoo accepted the password, but the account also needs its two-factor
 /// code.
 ///
@@ -371,6 +373,7 @@ class OdooServerDatabase {
       http.Request('POST', Uri.parse(url))
         ..headers['Content-Type'] = 'application/json'
         ..headers['Cookie'] = 'session_id=$sessionId'
+        ..headers.addAll(skipSessionRotationHeader)
         ..body = jsonEncode({
           'jsonrpc': '2.0',
           'method': 'call',

@@ -9,6 +9,7 @@ import '../../../shared/widgets/buttons/mobo_button.dart';
 import '../providers/company_provider.dart';
 import 'mobo_checkbox.dart';
 
+/// Shows the active company and lets the user switch it.
 class CompanySelectorWidget extends StatefulWidget {
   final bool showMultiSelect;
   final VoidCallback? onCompanyChanged;
@@ -292,6 +293,7 @@ class _CompanySelectorWidgetState extends State<CompanySelectorWidget> {
   }
 }
 
+/// The open list of companies of a [CompanySelectorWidget].
 class _CompanyDropdownContent extends StatefulWidget {
   final CompanyProvider provider;
   final VoidCallback? onCompanyChanged;

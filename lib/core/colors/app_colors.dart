@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 ///
 /// Prevents hardcoding colors across the app and ensures consistency.
 
+/// The app's colours.
 class AppColors {
   /// Private constructor to prevent instantiation.
   AppColors._();

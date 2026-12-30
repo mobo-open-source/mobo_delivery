@@ -66,6 +66,9 @@ class _SplashScreenState extends State<SplashScreen> {
     if (expired || !mounted) return;
 
     final authModel = await _authController.checkLoginStatus();
+    // The server may have ended the session meanwhile, which opens the login
+    // screen in place of this one.
+    if (!mounted) return;
     await _authController.handleAuthentication(context, authModel);
   }
 

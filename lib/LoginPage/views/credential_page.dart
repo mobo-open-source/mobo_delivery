@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
@@ -19,7 +18,6 @@ import '../widgets/login_button.dart';
 import '../services/app_install_check.dart';
 import '../services/auth_service.dart';
 import '../services/odoo_server_database.dart';
-import '../services/storage_service.dart';
 import '../../shared/utils/odoo_version.dart';
 
 /// Login screen where users enter username + password after selecting server/database.
@@ -64,7 +62,6 @@ class _CredentialsPageState extends State<CredentialsPage> {
   final FocusNode _usernameFocusNode = FocusNode();
   final FocusNode _passwordFocusNode = FocusNode();
 
-  final _storageService = StorageService();
   final _dashboardStorageService = DashboardStorageService();
   String? _errorMessage;
 
@@ -386,7 +383,8 @@ class _CredentialsPageState extends State<CredentialsPage> {
         userLogin: _usernameController.text.trim(),
         password: _passwordController.text.trim(),
         session_Id: signedInSessionId,
-      ).timeout(const Duration(seconds: 20));
+        timeout: const Duration(seconds: 20),
+      );
 
       if (!success) {
         return;
@@ -394,29 +392,25 @@ class _CredentialsPageState extends State<CredentialsPage> {
       final session = await CompanySessionManager.getCurrentSession();
       if (session != null) {
         if (session.isPortal) {
+          await CompanySessionManager.clearEndedSessionData();
           if (mounted) showPortalUserDialog(context);
           return;
         }
 
         final access = await AppInstallCheck().evaluateAccess();
         if (access != AccessCheckStatus.ok) {
-          await CompanySessionManager.clearSessionData();
+          await CompanySessionManager.clearEndedSessionData();
           if (mounted) {
             if (access == AccessCheckStatus.noInventoryAccess) {
               showInventoryAccessDialog(context);
-            } else {
+            } else if (access == AccessCheckStatus.moduleMissing) {
               showModuleMissingDialog(context);
+            } else {
+              setState(() => _errorMessage = AppInstallCheck.unverifiedMessage);
             }
           }
           return;
         }
-
-        await _storageService.saveSession(session);
-        await _storageService.saveLoginState(
-          isLoggedIn: true,
-          database: _database,
-          url: widget.protocol + baseUrl,
-        );
 
         await _saveUrlHistoryWithProtocol(
           widget.protocol,
@@ -484,6 +478,7 @@ class _CredentialsPageState extends State<CredentialsPage> {
         setState(() => _errorMessage = 'Authentication failed.');
       }
     } catch (e) {
+      if (!mounted) return;
       if (e is TwoFactorRequiredException ||
           e is ServerDatabaseTwoFactorRequired) {
         Navigator.push(
@@ -511,7 +506,7 @@ class _CredentialsPageState extends State<CredentialsPage> {
         setState(() => _errorMessage = _formatLoginError(e));
       }
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 

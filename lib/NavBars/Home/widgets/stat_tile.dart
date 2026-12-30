@@ -115,6 +115,7 @@ class StatTile extends StatelessWidget {
   }
 }
 
+/// The icon of a statistics tile on its coloured square.
 class _IconSquare extends StatelessWidget {
   final IconData icon;
   final Color fg;

@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../../LoginPage/models/session_model.dart';
 import '../../LoginPage/services/odoo_server_database.dart';
+import '../../core/company/session/renewed_session_ids.dart';
 import '../../shared/utils/server_url_utils.dart';
 import '../../NavBars/Pickings/PickingFormPage/services/hive_service.dart';
 
@@ -32,7 +33,10 @@ class DashboardStorageService {
     await prefs.setString('userName', session.userName ?? '');
     await prefs.setString('userLogin', session.userLogin ?? '');
     await prefs.setInt('userId', session.userId ?? 0);
-    await prefs.setString('sessionId', session.sessionId);
+    await prefs.setString(
+      'sessionId',
+      RenewedSessionIds.latest(session.sessionId),
+    );
     await prefs.setString('serverVersion', session.serverVersion ?? '');
     await prefs.setString('userLang', session.userLang ?? '');
     await prefs.setInt('partnerId', session.partnerId ?? 0);
@@ -160,6 +164,9 @@ class DashboardStorageService {
     final accounts = await getAccounts();
 
     account['url'] = normalizeServerUrl(account['url']?.toString());
+    account['sessionId'] = RenewedSessionIds.latest(
+      (account['sessionId'] ?? '').toString(),
+    );
     accounts.removeWhere((a) => _isSameAccount(a, account));
 
     if (!account.containsKey('image')) {

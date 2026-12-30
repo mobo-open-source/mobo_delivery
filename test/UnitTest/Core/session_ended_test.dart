@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:odoo_delivery_app/core/company/services/connectivity_service.dart';
 import 'package:odoo_delivery_app/core/company/session/company_session_manager.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -126,6 +127,20 @@ void main() {
         expect(server.paths, isNot(contains('/web/session/authenticate')));
       },
     );
+
+    test('a 404 page while the database server is down keeps the user in',
+        () async {
+      await login();
+      server.callKw = _Answer.notFoundPage;
+      server.sessionInfo = _Answer.notFoundPage;
+      server.healthy = false;
+
+      await expectLater(
+        readUser(),
+        throwsA(isA<ServerUnreachableException>()),
+      );
+      expect(endedCalls, 0);
+    });
 
     test('concurrent failures ask the server once and sign out once', () async {
       await login();
@@ -295,6 +310,9 @@ class _FakeOdooServer {
   /// How long `/web/session/get_session_info` takes to answer.
   Duration sessionInfoDelay = Duration.zero;
 
+  /// Whether `/web/health` says the server and its database are up.
+  bool healthy = true;
+
   /// `Set-Cookie` header to attach to `call_kw` answers.
   String? setCookie;
 
@@ -326,6 +344,11 @@ class _FakeOdooServer {
     if (path == '/web/session/get_session_info') {
       await Future<void>.delayed(sessionInfoDelay);
       return _answer(request, sessionInfo, {'uid': 2, 'db': 'demo'});
+    }
+    if (path == '/web/health') {
+      return healthy
+          ? _json(request, {'status': 'pass'})
+          : _html(request, 500, '<html><body>Database down</body></html>');
     }
     if (path.startsWith('/web/dataset/call_kw')) {
       final answer = callKw;

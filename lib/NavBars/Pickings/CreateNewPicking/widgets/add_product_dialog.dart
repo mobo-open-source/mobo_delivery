@@ -9,6 +9,7 @@ import '../../../../shared/widgets/inputs/mobo_text_field.dart'
     show MoboTextField, RequiredLabel;
 import '../models/product.dart';
 
+/// Asks for a product and its quantity, for a new or an existing line.
 class AddProductDialog extends StatefulWidget {
   final List<ProductModel> products;
   final Function(ProductModel?, double) onAdd;

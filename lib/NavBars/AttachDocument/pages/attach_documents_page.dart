@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -10,7 +9,6 @@ import '../../../shared/widgets/list_search_bar.dart';
 import '../../../shared/widgets/error_state_widget.dart';
 import '../../../shared/widgets/loaders/loading_widget.dart';
 import '../../../shared/widgets/loaders/delivery_shimmers.dart';
-import 'package:provider/provider.dart';
 import '../../../Dashboard/infrastructure/profile_refresh_bus.dart';
 import '../../../Dashboard/screens/dashboard/pages/dashboard.dart';
 import '../../../Dashboard/services/storage_service.dart';
