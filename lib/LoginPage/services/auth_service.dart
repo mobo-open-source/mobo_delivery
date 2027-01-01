@@ -160,6 +160,7 @@ class AuthService {
         'X-Requested-With': 'XMLHttpRequest',
         'Origin': url,
         'Cookie': 'session_id=$sessionId',
+        ...skipSessionRotationHeader,
       },
       body: jsonEncode({
         "jsonrpc": "2.0",
@@ -194,6 +195,7 @@ class AuthService {
         'Content-Type': 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
         'Cookie': 'session_id=$sessionId',
+        ...skipSessionRotationHeader,
       },
       body: jsonEncode(payload),
     );
@@ -280,6 +282,10 @@ class AuthService {
     }
   }
 
+  /// [value] when it is a text. Odoo sends `false` for an empty field, such as
+  /// the timezone of a user who has none, and `??` lets that through.
+  static String? _text(Object? value) => value is String ? value : null;
+
   /// Parses company field from Odoo responses.
   ///
   /// Handles both formats:
@@ -321,7 +327,7 @@ class AuthService {
     sessionId,
   }) async {
     try {
-      final client = OdooClient(url, httpClient: ioClient);
+      final client = OdooClient(url, httpClient: odooRpcClient);
       final session;
       int userId = 0;
 
@@ -352,6 +358,7 @@ class AuthService {
             (companyData['company_ids'] as List<int>?) ?? [];
 
         final bool isSystem = sessionInfo['is_system'] == true;
+        final userContext = sessionInfo['user_context'];
         final bool isPortal = await _isPortalUser(
           url: url,
           sessionId: sessionId,
@@ -362,12 +369,16 @@ class AuthService {
         return SessionModel(
           sessionId: sessionId,
           userId: userId,
-          userLogin: sessionInfo['username'],
-          userName: sessionInfo['name'],
+          userLogin: _text(sessionInfo['username']),
+          userName: _text(sessionInfo['name']),
           serverVersion: serverVersion,
           version: majorVersion,
-          userLang: sessionInfo['lang'],
-          userTimezone: sessionInfo['tz'],
+          userLang:
+              _text(sessionInfo['lang']) ??
+              (userContext is Map ? _text(userContext['lang']) : null),
+          userTimezone:
+              _text(sessionInfo['tz']) ??
+              (userContext is Map ? _text(userContext['tz']) : null),
           partnerId: sessionInfo['partner_id'],
           companyId: company?['id'],
           companyName: company?['name'],

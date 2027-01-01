@@ -145,6 +145,10 @@ delivery, and keeps working when the connection drops.
 2. **Authentication**: Log in with your Odoo credentials (two-factor accounts are supported).
    App Lock can be turned on from Settings.
 
+## Contributing
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
 See the [LICENSE](LICENSE) file for the main license and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for details on included dependencies and their respective licenses.

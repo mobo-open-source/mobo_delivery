@@ -10,6 +10,7 @@ class OdooErrorClassifier {
   );
 
   static const List<String> _transportMarkers = [
+    'serverunreachableexception',
     'socketexception',
     'clientexception',
     'connection refused',

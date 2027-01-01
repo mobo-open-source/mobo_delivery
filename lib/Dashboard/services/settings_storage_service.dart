@@ -1,5 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../LoginPage/services/odoo_server_database.dart';
+
 /// A simple, type-safe wrapper around [SharedPreferences] for storing
 /// app settings and user preferences.
 ///
@@ -66,6 +68,6 @@ class SettingsStorageService {
   /// Use with caution — this will remove **all** app preferences,
   /// including potentially unrelated ones (login tokens, etc.).
   Future<void> clearAll() async {
-    await _prefs.clear();
+    await OdooServerDatabase.clearPreferencesKeepingDatabases(_prefs);
   }
 }

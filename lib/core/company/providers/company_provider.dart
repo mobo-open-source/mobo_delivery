@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../session/company_session_manager.dart';
 
+/// The user's companies, the active one and those whose records are shown.
 class CompanyProvider extends ChangeNotifier {
   List<Map<String, dynamic>> _companies = [];
   int? _selectedCompanyId;
@@ -70,13 +71,23 @@ class CompanyProvider extends ChangeNotifier {
   /// next caller triggers a fresh fetch (important for retry-after-failure).
   Future<void> initialize() {
     if (_initializeFuture != null) return _initializeFuture!;
-    _initializeFuture = _initialize().whenComplete(() {
+    _initializeFuture = _initializeForAccountInUse().whenComplete(() {
       _initializeFuture = null;
     });
     return _initializeFuture!;
   }
 
-  Future<void> _initialize() async {
+  /// Starts again when the user has switched accounts meanwhile: the new
+  /// account's screens were handed this same run by [initialize].
+  Future<void> _initializeForAccountInUse() async {
+    AccountInUse? account;
+    do {
+      account = await CompanySessionManager.accountInUse();
+      await _initialize(account);
+    } while (await CompanySessionManager.switchedSince(account));
+  }
+
+  Future<void> _initialize(AccountInUse? account) async {
     _loading = true;
     _error = null;
     notifyListeners();
@@ -100,6 +111,8 @@ class CompanyProvider extends ChangeNotifier {
         ],
         'kwargs': {},
       }).timeout(const Duration(seconds: 15));
+      // The last account's companies must not be selected for this one.
+      if (await CompanySessionManager.switchedSince(account)) return;
 
       List<int> companyIds = [];
       int? currentCompanyId;
@@ -138,6 +151,7 @@ class CompanyProvider extends ChangeNotifier {
           },
         },
       ).timeout(const Duration(seconds: 15));
+      if (await CompanySessionManager.switchedSince(account)) return;
 
       final serverCompanies = (companiesRes is List)
           ? companiesRes.cast<Map<String, dynamic>>()
@@ -240,8 +254,10 @@ class CompanyProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final account = await CompanySessionManager.accountInUse();
       final list = await CompanySessionManager.getAllowedCompaniesList();
-      if (list.isNotEmpty) {
+      if (list.isNotEmpty &&
+          !await CompanySessionManager.switchedSince(account)) {
         _companies = list;
       }
     } catch (_) {

@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:odoo_delivery_app/shared/widgets/odoo_avatar.dart';
 
+/// The user's photo, name and email at the top of the profile.
 class ProfileHeaderCard extends StatelessWidget {
   final String name;
   final String email;

@@ -24,7 +24,7 @@ class OdooDashboardService {
   final OdooSession session;
 
   OdooDashboardService(this.url, this.session) {
-    client = OdooClient(url, sessionId: session, httpClient: ioClient);
+    client = OdooClient(url, sessionId: session, httpClient: odooRpcClient);
   }
 
   /// Checks if the device actually has internet access.
